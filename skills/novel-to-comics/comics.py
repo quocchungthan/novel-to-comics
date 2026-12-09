@@ -16,11 +16,12 @@ from collections import defaultdict
 ROOT = Path(__file__).resolve().parent
 # Safe under python -I: only import siblings of THIS installed program, not the input directory.
 sys.path.insert(0, str(ROOT))
-from press_sources import read_book
+from press_convert import BOOK_FORMATS, NeedsConversion, import_book, normalized_book
 from press_render import render
 from press_style import THEMES, WORDS, art_bytes, check_palette, choose_theme, scene_for
 
-BOOKS = {'.epub', '.txt'}
+BOOKS = BOOK_FORMATS
+DOCUMENTATION = {'readme.md','agents.md','claude.md','skill.md','changelog.md','license.txt','requirements.txt'}
 IMAGES = {'.png', '.jpg', '.jpeg', '.webp'}
 SHOTS = ('splash', 'wide', 'portrait', 'detail')
 SCOPE_QUESTION = 'Would you like to try the first three chapters (pilot), or make the whole book?'
@@ -43,7 +44,7 @@ def save(path, data):
 
 def listed(directory, suffixes):
     if not directory.is_dir(): return []
-    return sorted((p for p in directory.iterdir() if not p.name.startswith('.') and not p.is_symlink() and p.is_file() and p.suffix.lower() in suffixes),key=lambda p:p.name.casefold())
+    return sorted((p for p in directory.iterdir() if not p.name.startswith('.') and p.name.casefold() not in DOCUMENTATION and not p.is_symlink() and p.is_file() and p.suffix.lower() in suffixes),key=lambda p:p.name.casefold())
 
 def discover(a):
     directory=a.inbox.expanduser().resolve() if a.inbox is not None else Path.cwd()
@@ -56,10 +57,11 @@ def discover(a):
         options=listed(directory,BOOKS)
         if not options and a.inbox is None:
             directory=directory/'inbox';options=listed(directory,BOOKS)
-        if not options: raise ValueError('No EPUB or UTF-8 TXT found. Pass --book or put one book in the calling directory or its inbox/. To experiment without a book, ask for the demo.')
+        if not options: raise ValueError('No book found here or in inbox/. Pass --book with your local file (including less common formats), or ask for the illustrated demo.')
         if len(options)>1: raise ValueError('Which book would you like? '+', '.join(p.name for p in options)+'. The assistant can pass the selected path with --book.')
         book=options[0]
-    need(book.is_file() and book.suffix.lower() in BOOKS,'Choose an existing EPUB or UTF-8 TXT file. PDF, MOBI and scanned books are not supported.')
+    need(book.is_file(),'Choose an existing local book file.')
+    need(book.suffix.casefold() not in {'.exe','.bat','.cmd','.sh','.ps1','.py','.js','.msi','.app','.com'},'That looks like executable code, not a book. Select the source document; do not run it.')
     refs=[p.expanduser().resolve() for p in a.reference] if a.reference else ([] if a.demo else listed(directory,IMAGES))
     for p in refs: need(p.is_file() and p.suffix.lower() in IMAGES,'Reference must be a local PNG, JPEG or WebP image: '+p.name)
     return book,refs
@@ -131,16 +133,118 @@ class LetterCheck(HTMLParser):
         else:self.runs.append(self.current);self.current=None
 
 def verify(files,chapters):
-    pages=[]
-    for name in sorted((n for n in files if n.endswith('.html')),key=lambda n:(n!='index.html',int(re.search(r'(\d+)\.html$',n).group(1)) if re.search(r'(\d+)\.html$',n) else 0,n)):
-        parser=LetterCheck();parser.feed(files[name].decode());parser.close()
-        if parser.runs:pages.append(parser.runs)
-    need(len(pages)==len(chapters),'Rendered chapter count differs from the source.')
-    for ch,runs in zip(chapters,pages):
-        current=0;recovered=['']*len(ch['paragraphs'])
-        for p,a,b,text in runs:
-            need(1<=p<=len(recovered) and p in (current,current+1) and a==len(recovered[p-1]) and b==a+len(text),'Rendered text is duplicated, missing or out of order.');recovered[p-1]+=text;current=p
-        need(recovered==[p['text'] for p in ch['paragraphs']],'Rendered words differ from the source. No reader was published.')
+    from press_render import PANELS_PER_SEGMENT, chapter_name
+
+    class Page(LetterCheck):
+        """Inspect the generated static markup, not a manifest or a second copy of the book."""
+        def __init__(self, data):
+            super().__init__()
+            self.stack, self.panels, self.headings, self.links = [], [], [], []
+            self.feed(data.decode('utf-8'))
+            self.close()
+            need(not self.stack, 'Incomplete reader markup.')
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            need('hidden' not in a and 'style' not in a and tag not in ('template', 'script', 'style', 'noscript'),
+                 'Unexpected hidden or active reader content.')
+            if a.get('aria-hidden') == 'true':
+                need(tag == 'i' and self.stack[-2:] == ['figure', 'div'], 'Hidden reader text.')
+            need('i' not in self.stack, 'Unexpected markup in panel number.')
+            if tag == 'p':
+                roles = ('line',) if 'figcaption' in self.stack else ('kicker', 'folio', 'proof-banner')
+                need(a.get('class') in roles, 'Unexpected reader paragraph.')
+            if self.current is not None:
+                need(tag == 'em' and not self.inner, 'Unexpected markup inside lettering.')
+                self.emphasis.append([len(self.current[3]), None])
+            elif tag == 'span' or 'data-p' in a:
+                need(tag == 'span' and self.stack[-3:] == ['figure', 'figcaption', 'p'] and
+                     a.get('class') in ('balloon', 'narration') and {'data-p', 'data-start', 'data-end'} <= a.keys(),
+                     'Source lettering is not in a visible panel caption.')
+                self.emphasis = []
+            if tag == 'figure':
+                self.panels.append(a.get('id'))
+                self.before_panel = len(self.runs)
+            elif tag == 'h1':
+                self.headings.append('')
+            elif tag == 'a':
+                self.links.append((a.get('rel'), a.get('href')))
+            super().handle_starttag(tag, attrs)
+            if tag not in ('img', 'link', 'meta'):
+                self.stack.append(tag)
+
+        def handle_data(self, t):
+            if self.current is None and t.strip():
+                tag = self.stack[-1] if self.stack else None
+                need('figcaption' not in self.stack and tag in ('title', 'h1', 'b', 'a', 'p', 'li', 'strong', 'i'),
+                     'Unexpected text outside source lettering or reader labels.')
+                if tag == 'i':
+                    need(t.isdecimal(), 'Unexpected hidden panel text.')
+            if self.stack and self.stack[-1] == 'h1':
+                self.headings[-1] += t
+            super().handle_data(t)
+
+        def handle_endtag(self, tag):
+            need(self.stack and self.stack.pop() == tag, 'Unbalanced reader markup.')
+            if tag == 'em' and self.current is not None:
+                self.emphasis[-1][1] = len(self.current[3])
+            super().handle_endtag(tag)
+            if tag == 'span':
+                self.runs[-1].append(self.emphasis)
+            elif tag == 'figure':
+                need(len(self.runs) > self.before_panel, 'Panel has no source lettering.')
+
+    remaining = {name for name in files if name.endswith('.html')}
+    def read_page(name):
+        need(name in remaining, 'Missing reader page: ' + name)
+        remaining.remove(name)
+        return Page(files[name])
+
+    contents = read_page('contents.html')
+    need(not contents.runs and not contents.panels, 'Contents duplicates chapter lettering.')
+    order = []
+    for ci, chapter in enumerate(chapters, 1):
+        paragraphs = chapter['paragraphs']
+        para = offset = italic = 0
+        part = panel = 1
+        while para < len(paragraphs):
+            name = chapter_name(ci, part)
+            page = read_page(name)
+            need(page.headings == [chapter['title']], 'Incorrect chapter heading in ' + name)
+            size = len(page.panels)
+            need(0 < size <= PANELS_PER_SEGMENT and page.panels == [f'c{ci:03}-p{j:03}' for j in range(panel, panel+size)],
+                 'Panels missing or out of order in ' + name)
+            for p, a, b, text, emphasis in page.runs:
+                need(para < len(paragraphs) and p == para+1 and a == offset, 'Lettering duplicated, missing or out of order in ' + name)
+                source = paragraphs[para]['text']
+                need(a < b <= len(source) and text == source[a:b], 'Rendered words differ from the source in ' + name)
+                # A single source emphasis can cross runs, panels and even HTML files.
+                ranges = paragraphs[para].get('italics', [])
+                expected = []
+                while italic < len(ranges) and ranges[italic][0] < b:
+                    lo, hi = ranges[italic]
+                    expected.append([max(lo, a)-a, min(hi, b)-a])
+                    if hi > b:
+                        break
+                    italic += 1
+                need(emphasis == expected, 'Rendered italics differ from the source in ' + name)
+                offset = b
+                if b == len(source):
+                    para += 1
+                    offset = italic = 0
+            if para < len(paragraphs):
+                need(size == PANELS_PER_SEGMENT, 'Incomplete reader segment: ' + name)
+                following = [chapter_name(ci, part+1)]
+            else:
+                following = [chapter_name(ci+1)] if ci < len(chapters) else []
+            need([url for rel, url in page.links if rel == 'prev'] == order[-1:] and
+                 [url for rel, url in page.links if rel == 'next'] == following and
+                 (None, 'contents.html') in page.links, 'Incorrect reader navigation in ' + name)
+            order.append(name)
+            part += 1
+            panel += size
+    need(not remaining, 'Unexpected reader pages: ' + ', '.join(sorted(remaining)))
+    need([url for _, url in contents.links] == order, 'Contents differs from the source reading order.')
 
 def chapter_fingerprint(chapter):
     # Panel filenames refer to positions, not chapter titles. Compare the exact source they letter.
@@ -202,10 +306,24 @@ def reader_zip(entry, names):
 
 
 def run(a):
-    begin=time.perf_counter();chosen=scope(a);path,refs=discover(a);signature=digest_file(path);book=read_book(path);chs=book['chapters'];need(chs,'No readable chapters found.');need(a.pilot_count>0,'Pilot size must be positive.')
+    begin=time.perf_counter();chosen=scope(a);path,refs=discover(a);signature=digest_file(path);need(a.pilot_count>0,'Pilot size must be positive.')
+    home=a.workspace.expanduser().resolve()/signature[:16];home.mkdir(parents=True,exist_ok=True)
+    conv=home/'conversion';intermediate=conv/'converted-book.json';request=conv/'conversion-request.json'
+    if intermediate.exists():
+        need(request.is_file() and json.loads(request.read_bytes()).get('source_sha256')==signature,'Reviewed conversion lacks its matching source request.')
+        book,origin=normalized_book(intermediate,signature)
+    else:
+        try:book,origin=import_book(path)
+        except NeedsConversion as exc:
+            resume=resume_argv(a,path,refs,chosen,home.parent)
+            if a.theme:resume.extend(['--theme',a.theme])
+            save(request,encoded({'schema':1,'source':str(path.resolve()),'source_sha256':signature,'reason':str(exc),'scope':chosen,'pilot_count':a.pilot_count,'output':str(intermediate),'guide':str(ROOT/'docs/conversion.md'),'resume_argv':resume}))
+            report={'status':'needs_conversion','scope':chosen,'workspace':str(home),'conversion_request':str(request),'reason':str(exc),'chapters_rendered':0,'source_text_verified':False,'external_calls_by_builder':0}
+            save(home/'last-run.json',encoded(report));print('Status: needs_conversion');print('Assistant: complete the local conversion request and rerun. No reader generated.');print('Conversion request:',request);return report
+    chs=book['chapters'];need(chs,'No readable chapters found.')
     if chosen=='pilot' and len(chs)==1 and sum(len(p['text']) for p in chs[0]['paragraphs'])>30000:
         raise ValueError('One uninterrupted passage has no usable chapter or paragraph boundaries. I will not turn the whole manuscript into a pilot. Ask your assistant to prepare a smaller excerpt or explicitly choose the whole book.')
-    selected=chs[:a.pilot_count] if chosen=='pilot' else chs; home=a.workspace.expanduser().resolve()/signature[:16];home.mkdir(parents=True,exist_ok=True)
+    selected=chs[:a.pilot_count] if chosen=='pilot' else chs
     config_path=home/'edition.json';config_new=not config_path.exists();sample=' '.join(p['text'] for c in selected[:1] for p in c['paragraphs'][:18])[:12000]
     if config_new:
         theme,reason=choose_theme(sample,refs);config={'version':1,'book_sha256':signature,'theme':theme,'palette':{},'art_direction':'Use consistent characters, period, line weight and lighting. Vary shot size and show actions.','style_note':reason}
@@ -214,8 +332,15 @@ def run(a):
     if a.theme:config['theme']=a.theme
     need(config.get('theme') in THEMES and isinstance(config.get('palette'),dict),'Unknown theme or invalid custom palette in edition.json.')
     palette=check_palette(dict(THEMES[config['theme']],**config['palette']));save(config_path,encoded(config));(home/'art').mkdir(exist_ok=True)
-    save(home/'references.json',encoded([str(p.resolve()) for p in refs]));save(home/'source.json',encoded(dict(title=book['title'],chapters=selected,warnings=book['warnings'])))
-    assembled=[];imported={};images={};demo_plates={};missing=[]
+    save(home/'references.json',encoded([str(p.resolve()) for p in refs]));save(home/'source.json',encoded(dict(title=book['title'],chapters=selected,warnings=book['warnings'],import_provenance=origin,source_sha256=signature)))
+    studio_path=home/'studio.json'
+    if not studio_path.exists():save(studio_path,encoded({'cast':{},'locations':{},'style':config['art_direction'],'continuity_notes':[]}))
+    studio=json.loads(studio_path.read_bytes());cast=studio.get('cast',{});need(isinstance(cast,dict) and all(isinstance(k,str) and isinstance(v,str) and v.strip() for k,v in cast.items()),'Studio cast entries must map a stable character ID to a visual description.')
+    receipts_path=home/'art-receipts.json';receipts=json.loads(receipts_path.read_bytes()) if receipts_path.exists() else {};need(isinstance(receipts,dict),'Invalid art receipts.')
+    art_index=defaultdict(list)
+    for art in (home/'art').iterdir():
+        if art.suffix.lower() in IMAGES|{'.svg'} and art.is_file():art_index[art.stem].append(art)
+    assembled=[];imported={};images={};demo_plates={};missing=[];shared={};plate_bytes=0
     if a.demo:
         plates=ET.parse(ROOT/'examples/demo-plates.svg').getroot();defs=plates.find('{*}defs')
         for plate in plates.findall('{*}g'):
@@ -223,17 +348,26 @@ def run(a):
     for i,ch in enumerate(selected,1):
         bp=home/'boards'/f'c{i:03}.json';board=json.loads(bp.read_text(encoding='utf-8')) if bp.is_file() else make_board(ch['paragraphs']);compiled=compile_board(i,ch,board);assembled.append(compiled)
         if not bp.exists():save(bp,encoded(board))
-        for panel in compiled['panels']:
-            pid=panel['id']; matches=[p for p in (home/'art').glob(pid+'.*') if p.suffix.lower() in IMAGES|{'.svg'} and p.is_file()];need(len(matches)<=1,'Keep only one illustration for '+pid)
+        for panel,direction in zip(compiled['panels'],board['panels']):
+            pid=panel['id'];matches=art_index[pid];need(len(matches)<=1,'Keep only one illustration for '+pid)
+            ids=direction.get('cast',[]);need(isinstance(ids,list) and all(isinstance(cid,str) and cid in cast for cid in ids),'Unknown cast ID on '+pid+'; define it once in studio.json.')
+            model={cid:cast[cid] for cid in ids};anchor=hashlib.sha256(encoded([panel['lettering'],panel['shot'],panel['scene'],model])).hexdigest()
+            blob=None;reason='missing illustration';suggested=home/'art'/(pid+'.svg')
             if matches:
-                p=matches[0];need(not p.is_symlink(),'Imported art must be a local regular file.');dest='art/'+pid+p.suffix.lower();blob=art_bytes(p)
-            elif pid in demo_plates:dest='art/'+pid+'.svg';blob=demo_plates[pid]
-            else:
-                missing.append({'id':pid,'chapter':i,'chapter_title':ch['title'],'board':str(bp),
-                                'suggested_output':str(home/'art'/(pid+'.svg')),'shot':panel['shot'],
-                                'scene_hint':panel['scene'],'alt':panel['alt'],'lettering':panel['lettering']})
-                continue
-            key=hashlib.sha256(blob).hexdigest();cache=home/'cache'/key;save(cache,blob);images[dest]=(cache,key,len(blob));imported[pid]=dest
+                p=matches[0];need(not p.is_symlink(),'Imported art must be a local regular file.');suggested=p;ext=p.suffix.lower();blob=art_bytes(p)
+            elif pid in demo_plates:ext='.svg';blob=demo_plates[pid]
+            if blob is not None:
+                key=hashlib.sha256(blob).hexdigest();old=receipts.get(pid,{})
+                if old.get('asset')==key and old.get('anchor')!=anchor:
+                    reason='source cut, shot, setting or declared cast changed since this plate was accepted'
+                else:
+                    dest=shared.setdefault((key,ext),'art/'+pid+ext);cache=home/'cache'/key
+                    if dest not in images:save(cache,blob);images[dest]=(cache,key,len(blob))
+                    imported[pid]=dest;receipts[pid]={'anchor':anchor,'asset':key};plate_bytes+=len(blob);continue
+            missing.append({'id':pid,'chapter':i,'chapter_title':ch['title'],'board':str(bp),'reason':reason,
+                            'suggested_output':str(suggested),'shot':panel['shot'],'cast':model,
+                            'scene_hint':panel['scene'],'alt':panel['alt'],'lettering':panel['lettering']})
+    save(receipts_path,encoded(receipts))
 
     status='proof' if a.proof else ('needs_art' if missing else 'ready')
     queue_path=home/'art-queue.json'
@@ -243,6 +377,7 @@ def run(a):
            'accepted_extensions':sorted(IMAGES|{'.svg'}),'missing':missing,
            'resume_argv':resume_argv(a,path,refs,chosen,home.parent)}
     save(queue_path,encoded(queue))
+    batch_path=home/'next-batch.json';save(batch_path,encoded({'status':status,'remaining':len(missing),'accepted':len(imported),'studio':str(studio_path),'edition':str(config_path),'tasks':missing[:6],'resume_argv':queue['resume_argv']}))
     files={};output={}
     if status!='needs_art':
         files=render(book['title'],assembled,palette,imported,proof=a.proof);verify(files,selected)
@@ -252,17 +387,18 @@ def run(a):
     total=sum(len(c['panels']) for c in assembled);elapsed=time.perf_counter()-begin
     review=home/'REVIEW.md'
     if not review.exists():save(review,b'# Human review\n\nCheck the reading order, lettering, character continuity, and art.\n\nEdition / date:\nWhat worked:\nWhat to change:\nDecision: revise / continue / stop\n')
-    report={'status':status,'scope':chosen,'book':book['title'],'workspace':str(home),'art_queue':str(queue_path),
+    report={'status':status,'scope':chosen,'book':book['title'],'workspace':str(home),'art_queue':str(queue_path),'next_batch':str(batch_path),'studio':str(studio_path),
+            'unique_illustration_files':len(images),'asset_bytes_saved_by_reuse':plate_bytes-sum(size for _,_,size in images.values()),
             'chapters_selected':len(selected),'chapters_rendered':len(selected) if files else 0,'chapters_detected':len(chs),
             'paragraphs':sum(len(c['paragraphs']) for c in selected),'panels':total,'supplied_illustrations':len(imported),
             'missing_illustrations':len(missing),'local_fallback_panels':len(missing) if a.proof else 0,
             'theme':config['theme'],'references_detected':len(refs),'elapsed_seconds':round(elapsed,3),
             'bytes':sum(map(len,files.values()))+sum(size for _,_,size in images.values()) if files else 0,
             'external_calls_by_builder':0,'separate_api_cost_by_builder_usd':0,'assistant_and_external_art_cost':'Not metered by the builder',
-            'source_text_verified':bool(files),'warnings':book['warnings'],'review':'pending',**output}
+            'source_text_verified':bool(files),'verified_against':'imported reading text','import_provenance':origin,'warnings':book['warnings'],'review':'pending',**output}
     save(home/'last-run.json',encoded(report));print('Status:',status);print('Edition workspace:',home)
     print(f"{chosen}: {len(selected)}/{len(chs)} chapters; {len(imported)}/{total} panels have supplied illustrations. Local build: {elapsed:.2f}s. No paid service called.")
-    if missing:print('Illustrations to draw:',queue_path)
+    if missing:print('Next drawing batch:',batch_path)
     if status=='needs_art':print('No reader generated. Complete the queued illustrations and rerun.')
     elif a.proof:print('Layout proof only:',output['proof'])
     else:print('Open:',output['reader']);print('Portable comic ZIP:',output['reader_zip'])

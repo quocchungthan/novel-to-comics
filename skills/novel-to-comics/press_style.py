@@ -48,7 +48,7 @@ def choose_theme(text, refs):
 
 # A deliberately small SVG interchange subset. Images are embedded only as image resources.
 SVG_TAGS=set('svg g defs symbol use path rect circle ellipse line polyline polygon linearGradient radialGradient stop pattern clipPath title desc text tspan'.split())
-SVG_ATTRS=set('id viewBox preserveAspectRatio width height x y x1 x2 y1 y2 cx cy rx ry r d points transform fill stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray fill-rule clip-rule opacity fill-opacity stroke-opacity clip-path gradientUnits gradientTransform offset stop-color stop-opacity patternUnits patternTransform font-family font-size font-weight text-anchor href'.split())
+SVG_ATTRS=set('id viewBox preserveAspectRatio width height x y x1 x2 y1 y2 cx cy rx ry r d points transform fill stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray fill-rule clip-rule opacity fill-opacity stroke-opacity clip-path gradientUnits gradientTransform offset stop-color stop-opacity patternUnits patternTransform color font-family font-size font-style font-weight letter-spacing text-anchor aria-label href'.split())
 
 def art_bytes(path):
     path=Path(path);ext=path.suffix.lower();size=path.stat().st_size

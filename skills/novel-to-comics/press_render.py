@@ -3,7 +3,7 @@ import hashlib
 from html import escape
 
 
-def h(v):return escape(str(v),quote=True)
+def h(v):return escape(str(v),quote=True).replace('\r', '&#13;')  # Literal CR normalizes to LF in HTML.
 
 def illustrated(panel,palette):
     scene=panel['scene'];shot=panel['shot'];k=palette['ink'];s=palette['shade'];a=palette['accent'];sky=palette['sky'];p=palette['paper'];seed=int.from_bytes(hashlib.sha256(panel['id'].encode()).digest()[:4],'big');off=seed%38
@@ -22,7 +22,7 @@ def illustrated(panel,palette):
     # A visual rhythm for the no-provider draft. Specific characters and action come from supplied plates.
     rid=h(panel['id']);motion=''.join(f'<path d="m{x} {159+(x*3)%65} 23-3m-7 7 12-1"/>' for x in range(8,480,42));cx=54+off if shot=='detail' else 355+off
     crop={'wide':'0 0 500 240','splash':'0 0 500 240','portrait':f'{70+off} 20 350 190','detail':f'{105+off} 70 250 135'}[shot]
-    return f'<svg viewBox="{crop}" preserveAspectRatio="xMidYMid slice" role="img" aria-label="{h(panel["alt"])}"><defs><pattern id="d{rid}" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r=".8" fill="{k}"/></pattern></defs><rect width="500" height="260" fill="{sky}"/><circle cx="{cx}" cy="65" r="36" fill="{p}"/><path d="M0 125 102 91l62 25 69-36 80 28 109-33 78 26v159H0z" fill="{p}" opacity=".65"/>{setting}<g fill="none" stroke="{p}" stroke-width="1.8" opacity=".4">{motion}</g><rect width="500" height="260" fill="url(#d{rid})" opacity=".25"/></svg>'
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{crop}" preserveAspectRatio="xMidYMid slice" role="img" aria-label="{h(panel["alt"])}"><defs><pattern id="d{rid}" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r=".8" fill="{k}"/></pattern></defs><rect width="500" height="260" fill="{sky}"/><circle cx="{cx}" cy="65" r="36" fill="{p}"/><path d="M0 125 102 91l62 25 69-36 80 28 109-33 78 26v159H0z" fill="{p}" opacity=".65"/>{setting}<g fill="none" stroke="{p}" stroke-width="1.8" opacity=".4">{motion}</g><rect width="500" height="260" fill="url(#d{rid})" opacity=".25"/></svg>'
 
 def letters(run):
     parts=[];cursor=0;t=run['text'];
@@ -30,7 +30,45 @@ def letters(run):
         parts.extend((h(t[cursor:lo]),'<em>'+h(t[lo:hi])+'</em>'));cursor=hi
     parts.append(h(t[cursor:]));return '<span class="%s" data-p="%s" data-start="%s" data-end="%s" dir="auto">%s</span>'%('balloon' if run['kind']=='speech' else 'narration',run['p'],run['start'],run['end'],''.join(parts))
 
-def chapter_name(i):return 'index.html' if i==1 else f'ch{i:03}.html'
+# Five complete five-panel grids per document. Keep existing chapter entry URLs.
+PANELS_PER_SEGMENT = 25
+
+
+def chapter_name(i, segment=1):
+    if segment == 1:
+        return 'index.html' if i == 1 else f'ch{i:03}.html'
+    return f'ch{i:03}-part{segment:03}.html'
+
+
+def _panel(panel, j, title, src, placeholder, first_on_page):
+    runs = panel['lettering']
+    pid = panel['id']
+    classes = ['panel']
+    if j % 5 == 0:
+        classes.append('hero')
+    elif sum(len(r['text']) for r in runs) < 155:
+        classes.append('short')
+    if all(r['kind'] == 'speech' for r in runs):
+        classes.append('spoken')
+    priority = 'loading="eager" fetchpriority="high"' if first_on_page else 'loading="lazy"'
+    art = f'<img {priority} decoding="async" src="{h(src)}" alt="{h(panel["alt"])}">'
+    if placeholder:
+        art += '<strong class="placeholder-label">Placeholder art</strong>'
+    if j == 0:
+        classes.append('opening')
+        art += '<h1 dir="auto">' + h(title) + '</h1>'
+    parts = [f'<figure id="{h(pid)}" class="{" ".join(classes)}"><div class="art">{art}'
+             f'<i aria-hidden="true">{j+1:02d}</i></div><figcaption>']
+    prev = None
+    for run in runs:
+        if run['p'] != prev:
+            if prev is not None:
+                parts.append('</p>')
+            parts.append('<p class="line" dir="auto">')
+            prev = run['p']
+        parts.append(letters(run))
+    parts.append('</p></figcaption></figure>')
+    return ''.join(parts)
 
 def render(book_title, chapters, palette, assets, *, proof=False):
     colors=';'.join('--'+key+':'+val for key,val in palette.items());css=':root{'+colors+'}'+'''
@@ -46,25 +84,53 @@ def render(book_title, chapters, palette, assets, *, proof=False):
             label='Layout proof — '+label
             body='<p class="proof-banner">Layout proof — not a finished comic</p>'+body
         return ('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'self\' file:; img-src \'self\' file:; base-uri \'none\'; form-action \'none\'"><title>'+h(label)+'</title><link rel="stylesheet" href="press.css"></head><body><main class="paper">'+body+'</main></body></html>').encode('utf-8')
-    out['contents.html']=document(book_title,'<p class="kicker">Contents</p><h1 dir="auto">'+h(book_title)+'</h1><ol>'+''.join(f'<li><a href="{chapter_name(i)}" dir="auto">{h(c["title"])}</a></li>' for i,c in enumerate(chapters,1))+'</ol>')
-    for i,c in enumerate(chapters,1):
-        lines=['<header class="running"><b dir="auto">'+h(book_title)+'</b><a href="contents.html">Contents</a></header>',f'<p class="kicker">Chapter {i:02d}</p>'];panels=c['panels']
-        for j,panel in enumerate(panels):
-            if j%5==0:lines.append('<div class="grid">')
-            runs=panel['lettering'];pid=panel['id'];short=sum(len(r['text']) for r in runs)<155 and j%5!=0;spoken=all(r['kind']=='speech' for r in runs);src=assets.get(pid)
-            if src:art=f'<img loading="lazy" src="{h(src)}" alt="{h(panel["alt"])}">'
-            elif proof:art=illustrated(panel,palette)+'<strong class="placeholder-label">Placeholder art</strong>'
-            else:raise ValueError('Cannot render a finished reader without an illustration for '+pid)
-            classes='panel'+(' hero' if j%5==0 else '')+(' short' if short else '')+(' spoken' if spoken else '')
-            if j==0:
-                classes+=' opening';art+='<h1 dir="auto">'+h(c['title'])+'</h1>'
-            lines.append(f'<figure id="{h(pid)}" class="{classes}"><div class="art">{art}<i aria-hidden="true">{j+1:02d}</i></div><figcaption>');prev=None
-            for r in runs:
-                if r['p']!=prev:
-                    if prev is not None:lines.append('</p>')
-                    lines.append('<p class="line" dir="auto">');prev=r['p']
-                lines.append(letters(r))
-            lines.append('</p></figcaption></figure>')
-            if j%5==4 or j==len(panels)-1:lines.append(f'</div><p class="folio">{i:02d} &nbsp; / &nbsp; {j//5+1:02d}</p>')
-        back=f'<a href="{chapter_name(i-1)}">← Previous</a>' if i>1 else '<a href="contents.html">Contents</a>';forward=f'<a href="{chapter_name(i+1)}">Next chapter →</a>' if i<len(chapters) else '<a href="contents.html">Back to contents</a>';lines.append('<footer>'+back+forward+'</footer>');out[chapter_name(i)]=document(c['title']+' — '+book_title,''.join(lines))
+    toc = ['<p class="kicker">Contents</p><h1 dir="auto">', h(book_title), '</h1><ol>']
+    previous = None
+    for i, chapter in enumerate(chapters, 1):
+        title, panels = chapter['title'], chapter['panels']
+        count = (len(panels) + PANELS_PER_SEGMENT - 1) // PANELS_PER_SEGMENT
+        if not count:
+            raise ValueError('Cannot render a chapter without panels.')
+        toc.append(f'<li><a href="{chapter_name(i)}" dir="auto">{h(title)}</a>')
+        if count > 1:
+            toc.append(f' · Part 1 of {count}<ol start="2">')
+            toc.extend(f'<li><a href="{chapter_name(i, n)}">Part {n} of {count}</a></li>'
+                       for n in range(2, count + 1))
+            toc.append('</ol>')
+        toc.append('</li>')
+        for part in range(1, count + 1):
+            start = (part - 1) * PANELS_PER_SEGMENT
+            stop = min(start + PANELS_PER_SEGMENT, len(panels))
+            label = f' · Part {part} of {count}' if count > 1 else ''
+            lines = [f'<header class="running"><b dir="auto">{h(book_title)}</b>'
+                     '<a href="contents.html">Contents</a></header>',
+                     f'<p class="kicker">Chapter {i:02d}{label}</p>']
+            if part > 1:
+                lines.append(f'<h1 dir="auto">{h(title)}</h1>')
+            for j in range(start, stop):
+                if j % 5 == 0:
+                    lines.append('<div class="grid">')
+                panel = panels[j]
+                src = assets.get(panel['id'])
+                placeholder = not src
+                if placeholder:
+                    if not proof:
+                        raise ValueError('Cannot render a finished reader without an illustration for ' + panel['id'])
+                    src = f'proof-art/c{i:03}-p{j+1:03}.svg'
+                    out[src] = illustrated(panel, palette).encode('utf-8')
+                lines.append(_panel(panel, j, title, src, placeholder, j == start))
+                if j % 5 == 4 or j + 1 == stop:
+                    lines.append(f'</div><p class="folio">{i:02d} &nbsp; / &nbsp; {j//5+1:02d}</p>')
+            back = (f'<a rel="prev" href="{previous}">← Previous</a>' if previous else
+                    '<a href="contents.html">Contents</a>')
+            if part < count:
+                forward = f'<a rel="next" href="{chapter_name(i, part+1)}">Next part →</a>'
+            elif i < len(chapters):
+                forward = f'<a rel="next" href="{chapter_name(i+1)}">Next chapter →</a>'
+            else:
+                forward = '<a href="contents.html">Back to contents</a>'
+            lines.append('<footer>' + back + forward + '</footer>')
+            previous = chapter_name(i, part)
+            out[previous] = document(title + label + ' — ' + book_title, ''.join(lines))
+    out['contents.html'] = document(book_title, ''.join(toc) + '</ol>')
     return out

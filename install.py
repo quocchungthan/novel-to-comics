@@ -13,7 +13,7 @@ import uuid
 NAME = 'novel-to-comics'
 SOURCE = Path(__file__).resolve().parent / 'skills' / NAME
 PAYLOAD = ('SKILL.md', 'comics.py', 'press_render.py', 'press_sources.py', 'press_style.py',
-           'docs/production.md', 'docs/art-direction.md', 'examples/Signal at Low Tide.txt',
+           'press_convert.py', 'press_documents.py', 'docs/conversion.md', 'docs/production.md', 'docs/art-direction.md', 'examples/Signal at Low Tide.txt',
            'examples/demo-plates.svg', 'LICENSE')
 RECEIPT = '.novel-to-comics-install.json'
 
