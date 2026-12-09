@@ -1,0 +1,1 @@
+For a request to turn a book into a comic, read `AGENTS.md` and `skills/novel-to-comics/SKILL.md`. In agent mode, do the local checks, art direction and build for the reader. Ask pilot versus whole book first if unspecified. If shell or workspace access is unavailable, explain that limitation rather than claiming a build.

@@ -1,0 +1,1 @@
+For the book-to-comic workflow, follow `AGENTS.md` and `skills/novel-to-comics/SKILL.md`. Use the existing harness for editorial work. `/foundry-media`, if genuinely installed, is one optional illustrator, never a prerequisite or an implicit authorization to use Azure.
