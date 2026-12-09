@@ -65,5 +65,7 @@ def art_bytes(path):
                 if key=='{http://www.w3.org/1999/xlink}href':key='href'
                 if key not in SVG_ATTRS or (key=='href' and not re.fullmatch(r'#[\w.-]+',v)) or ('url' in v.lower() and not re.fullmatch(r'url\(#[\w.-]+\)',v)) or any(t in v for t in ('\\','/*','*/')):raise ValueError('Unsupported or external SVG attribute: '+key)
         return ET.tostring(root,encoding='utf-8')
-    if (ext=='.png' and b.startswith(b'\x89PNG\r\n\x1a\n')) or (ext in ('.jpg','.jpeg') and b.startswith(b'\xff\xd8\xff')) or (ext=='.webp' and b[:4]==b'RIFF' and b[8:12]==b'WEBP'):return b
+    if ext in ('.png','.jpg','.jpeg','.webp'):
+        from press_pixels import validate_raster
+        validate_raster(b,ext);return b
     raise ValueError('Unsupported or mislabeled illustration: '+path.name)

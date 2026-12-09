@@ -21,6 +21,10 @@
 !/skills/novel-to-comics/press_documents.py
 !/skills/novel-to-comics/press_convert.py
 !/skills/novel-to-comics/press_style.py
+!/skills/novel-to-comics/press_media.py
+!/skills/novel-to-comics/press_pixels.py
+!/skills/novel-to-comics/press_language.py
+!/skills/novel-to-comics/press_quality.py
 !/skills/novel-to-comics/docs/
 /skills/novel-to-comics/docs/*
 !/skills/novel-to-comics/docs/production.md
@@ -42,6 +46,9 @@
 !/tests/test_documents.py
 !/tests/test_conversion.py
 !/tests/test_studio.py
+!/tests/test_language.py
+!/tests/test_quality.py
+!/tests/test_direction.py
 !/tests/check_claude_discovery.py
 !/inbox/
 /inbox/*

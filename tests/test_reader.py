@@ -86,7 +86,7 @@ class ReaderTests(unittest.TestCase):
         toc = Page(files['contents.html'])
         self.assertEqual(toc.links, [(None, name) for name in names])
         self.assertFalse(toc.text or toc.figures or toc.images)
-        self.assertEqual(set(files), set(names) | {'contents.html', 'press.css'})
+        self.assertEqual(set(files), set(names) | {'contents.html', 'press.css', 'folio.svg'})
         # Simulate opening a moved/unzipped edition by file URL, not at a web root.
         folder = 'file:///offline%20books/edition/'
         available = {urljoin(folder, path) for path in set(files) | set(assets.values())}

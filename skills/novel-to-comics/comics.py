@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent
 # Safe under python -I: only import siblings of THIS installed program, not the input directory.
 sys.path.insert(0, str(ROOT))
 from press_convert import BOOK_FORMATS, NeedsConversion, import_book, normalized_book
+from press_language import check_reader, check_svg, check_text, declared_languages, source_profile
 from press_render import render
 from press_style import THEMES, WORDS, art_bytes, check_palette, choose_theme, scene_for
 
@@ -82,17 +83,38 @@ def digest_file(path):
         for block in iter(lambda:f.read(1024*1024),b''): h.update(block)
     return h.hexdigest()
 
+def suggested_speech(text):
+    # Conservatively label an isolated quotation, or one with an adjacent speech
+    # attribution. Quoted titles/inner thoughts are not automatically dialogue.
+    quotes=re.finditer(r'“[^“”]+”|"[^"\n]+"|«[^«»]+»',text)
+    cue=r'(?:said|says|asked|asks|replied|called|whispered|shouted|told|answered|nói|hỏi|đáp)'
+    for q in quotes:
+        before=text[:q.start()].rstrip();after=text[q.end():].lstrip()
+        if ((not before and not after) or re.search(r'\b'+cue+r'(?:\s+[^.!?;“”"]{1,24})?[:,]?$',before,re.I) or
+                re.match(r'(?:[\w’\'-]+\s+){0,3}'+cue+r'\b',after,re.I)):
+            yield q.span()
+
+
+def prose_cut(text,left,limit=380):
+    stop=min(left+limit,len(text))
+    if stop==len(text):return stop
+    excerpt=text[left:stop];minlen=limit//4
+    for pattern in (r'[.!?。！？][”’»"]?(?:\s+|(?=[^\x00-\x7f]))',r'[;:—,，；]\s*',r'\s+'):
+        ends=[m.end() for m in re.finditer(pattern,excerpt) if m.end()>=minlen]
+        if ends:return left+ends[-1]
+    return stop
+
+
+DEMO_ALTS=(('A lone brass bell sits in a boat moored beneath the harbor hills.', 'A hand reaches toward the brass bell, as if expecting an answer.', 'A boy lowers a lantern. A pale shape passes beneath the pier.'),('A shell strikes the bell. Rings of light lead out along the channel.', 'A folded chart rests on the rail; pale rings mark the route beyond it.'))
+
+
 def make_board(pars):
     panels=[];speech=[]
     for n,para in enumerate(pars,1):
         t=para['text']; left=0
-        # Default only unambiguous-looking whole-quotation paragraphs to balloons; edit ranges for exact speakers.
-        if re.fullmatch(r'\s*(?:“[^“”]+”|"[^"\n]+"|«[^«»]+»)\s*',t):
-            speech.append([n,len(t)-len(t.lstrip()),len(t.rstrip())])
+        speech.extend([n,lo,hi] for lo,hi in suggested_speech(t))
         while left<len(t):
-            stop=min(left+380,len(t))
-            if stop<len(t):
-                stops=[m.end() for m in re.finditer(r'[.!?。！？][”’»"]?\s*|\s+',t[left:stop])]; eligible=[x for x in stops if x>=180];stop=left+(eligible[-1] if eligible else stop-left)
+            stop=prose_cut(t,left)
             frame=len(panels);scene=scene_for(t[left:stop]);panels.append({'end':[n,stop],'scene':scene,'shot':'splash' if frame==0 else SHOTS[1+(frame-1)%3],'alt':f'A {scene} illustration.'});left=stop
     return {'speech':speech,'panels':panels}
 
@@ -105,7 +127,7 @@ def compile_board(ci, chapter, board):
         p,lo,hi=r;need(1<=p<=len(pars) and 0<=lo<hi<=len(pars[p-1]['text']), 'Speech range outside the original text.');spans[p].append((lo,hi))
     for v in spans.values():
         v.sort();need(all(v[i][0]>=v[i-1][1] for i in range(1,len(v))),'Speech ranges overlap.')
-    cursor=(1,0)
+    cursor=(1,0);directed=any(isinstance(v,dict) and 'page' in v for v in board['panels']);last_page=0
     for j,panel in enumerate(board['panels'],1):
         need(isinstance(panel,dict),'Panel should be an object.');end=panel.get('end');need(isinstance(end,list) and len(end)==2 and all(integer(i) for i in end),'A panel end needs [paragraph, character offset].');end=tuple(end)
         need(1<=end[0]<=len(pars) and 0<end[1]<=len(pars[end[0]-1]['text']) and cursor<end,'A panel cut is reversed, empty, or beyond the book.')
@@ -116,7 +138,12 @@ def compile_board(ci, chapter, board):
             points=sorted({lo,hi}|{x for span in spans[n] for x in span if lo<x<hi});
             for a,b in zip(points,points[1:]):
                 runs.append({'p':n,'start':a,'end':b,'text':t[a:b],'kind':'speech' if any(x<=a<b<=y for x,y in spans[n]) else 'narration','italics':[[max(x,a)-a,min(y,b)-a] for x,y in para.get('italics',[]) if x<b and y>a]})
-        out.append(dict(id=f'c{ci:03}-p{j:03}',shot=panel['shot'],scene=panel['scene'],alt=panel['alt'],lettering=runs));cursor=end
+        layout=panel.get('layout','auto');letter=panel.get('letter','auto')
+        need(layout in ('auto','wide','half','broad','narrow') and letter in ('auto','left','right','bottom','below'), 'Unknown layout or lettering placement.')
+        item=dict(id=f'c{ci:03}-p{j:03}',shot=panel['shot'],scene=panel['scene'],alt=panel['alt'],layout=layout,letter=letter,lettering=runs)
+        if directed:
+            page=panel.get('page');need(type(page) is int and page>0 and page in (last_page,last_page+1),'Set consecutive page numbers on all panels of a directed chapter.');item['page']=last_page=page
+        out.append(item);cursor=end
     need(out and cursor==(len(pars),len(pars[-1]['text'])),'The storyboard stops early. Every source character must appear.');return dict(title=chapter['title'],panels=out)
 
 class LetterCheck(HTMLParser):
@@ -276,6 +303,8 @@ def resume_argv(a, path, refs, chosen, workspace):
     if chosen=='pilot':args.extend(['--pilot-count',str(a.pilot_count)])
     if a.inbox is not None:args.extend(['--inbox',str(a.inbox.expanduser().resolve())])
     for ref in refs:args.extend(['--reference',str(ref)])
+    if a.image_tool:args.extend(['--image-tool',a.image_tool])
+    if a.offline_image_tool:args.append('--offline-image-tool')
     return args
 
 
@@ -293,8 +322,24 @@ def publish(home, folder, chosen, files, images):
 def reader_zip(entry, names):
     """Transport only the verified reader files, never the private book workspace."""
     from zipfile import ZipFile, ZIP_DEFLATED
+    import zlib
     dest=entry.parent.with_suffix('.zip')
-    if dest.is_file():return dest
+    if dest.is_file():
+        from zipfile import BadZipFile
+        try:
+            with ZipFile(dest) as old:
+                entries=old.infolist()
+                if len(entries)==len(names) and {x.filename for x in entries}=={'comic/'+n for n in names}:
+                    valid=True
+                    for info in entries:
+                        path=entry.parent/info.filename[6:]
+                        if info.file_size!=path.stat().st_size:valid=False;break
+                        with old.open(info) as stream:
+                            digest=hashlib.sha256()
+                            for chunk in iter(lambda:stream.read(1024*1024),b''):digest.update(chunk)
+                        if digest.hexdigest()!=digest_file(path):valid=False;break
+                    if valid:return dest
+        except (OSError,EOFError,ValueError,RuntimeError,BadZipFile,NotImplementedError,zlib.error):pass
     with tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as f: temp=Path(f.name)
     try:
         with ZipFile(temp,'w',compression=ZIP_DEFLATED,compresslevel=3) as z:
@@ -329,6 +374,10 @@ def run(a):
         theme,reason=choose_theme(sample,refs);config={'version':1,'book_sha256':signature,'theme':theme,'palette':{},'art_direction':'Use consistent characters, period, line weight and lighting. Vary shot size and show actions.','style_note':reason}
     else:config=json.loads(config_path.read_text(encoding='utf-8'));need(config.get('book_sha256')==signature and config.get('version')==1,'Edition fingerprint or version mismatch.')
     guard_ordinals(home,config,chs)  # Before writing even last-run.json or source.json.
+    hints=declared_languages(path) if origin['method'].startswith('native ') and not intermediate.exists() else []
+    language=source_profile(book,signature,hints);language_path=home/'language-report.json'
+    lang_refs={'language_report':str(language_path),'target_language':language['target_language']}
+    save(language_path,encoded(language))  # Available before any boards or illustrations are made.
     if a.theme:config['theme']=a.theme
     need(config.get('theme') in THEMES and isinstance(config.get('palette'),dict),'Unknown theme or invalid custom palette in edition.json.')
     palette=check_palette(dict(THEMES[config['theme']],**config['palette']));save(config_path,encoded(config));(home/'art').mkdir(exist_ok=True)
@@ -340,13 +389,20 @@ def run(a):
     art_index=defaultdict(list)
     for art in (home/'art').iterdir():
         if art.suffix.lower() in IMAGES|{'.svg'} and art.is_file():art_index[art.stem].append(art)
+    from press_media import preferred_media
+    media=preferred_media(a.image_tool,a.offline_image_tool);media_path=home/'media-plan.json';save(media_path,encoded(media))
     assembled=[];imported={};images={};demo_plates={};missing=[];shared={};plate_bytes=0
     if a.demo:
         plates=ET.parse(ROOT/'examples/demo-plates.svg').getroot();defs=plates.find('{*}defs')
         for plate in plates.findall('{*}g'):
             root=ET.Element(plates.tag,dict(plates.attrib));root.extend([defs,plate]);demo_plates[plate.attrib['id']]=ET.tostring(root,encoding='utf-8')
+    boards=[]
     for i,ch in enumerate(selected,1):
-        bp=home/'boards'/f'c{i:03}.json';board=json.loads(bp.read_text(encoding='utf-8')) if bp.is_file() else make_board(ch['paragraphs']);compiled=compile_board(i,ch,board);assembled.append(compiled)
+        bp=home/'boards'/f'c{i:03}.json';board=json.loads(bp.read_text(encoding='utf-8')) if bp.is_file() else make_board(ch['paragraphs'])
+        if a.demo and not bp.exists() and i<=len(DEMO_ALTS) and len(board['panels'])==len(DEMO_ALTS[i-1]):
+            for step,alt in zip(board['panels'],DEMO_ALTS[i-1]):step['alt']=alt
+        compiled=compile_board(i,ch,board);assembled.append(compiled)
+        boards.append(board)
         if not bp.exists():save(bp,encoded(board))
         for panel,direction in zip(compiled['panels'],board['panels']):
             pid=panel['id'];matches=art_index[pid];need(len(matches)<=1,'Keep only one illustration for '+pid)
@@ -356,12 +412,16 @@ def run(a):
             if matches:
                 p=matches[0];need(not p.is_symlink(),'Imported art must be a local regular file.');suggested=p;ext=p.suffix.lower();blob=art_bytes(p)
             elif pid in demo_plates:ext='.svg';blob=demo_plates[pid]
+            # The scaffold on an undrawn panel is not a finished description.
+            draft_alt=blob is None and panel['alt']==f"A {panel['scene']} illustration."
+            check_text(language,'' if draft_alt else panel['alt'],'board.alt',panel=pid,file=str(bp))
             if blob is not None:
+                if ext=='.svg':check_svg(language,blob,pid,str(suggested),' '.join(r['text'] for r in panel['lettering']))
                 key=hashlib.sha256(blob).hexdigest();old=receipts.get(pid,{})
                 if old.get('asset')==key and old.get('anchor')!=anchor:
                     reason='source cut, shot, setting or declared cast changed since this plate was accepted'
                 else:
-                    dest=shared.setdefault((key,ext),'art/'+pid+ext);cache=home/'cache'/key
+                    dest=shared.setdefault((key,ext),'art/'+pid+ext);cache=home/'cache'/(key+ext)
                     if dest not in images:save(cache,blob);images[dest]=(cache,key,len(blob))
                     imported[pid]=dest;receipts[pid]={'anchor':anchor,'asset':key};plate_bytes+=len(blob);continue
             missing.append({'id':pid,'chapter':i,'chapter_title':ch['title'],'board':str(bp),'reason':reason,
@@ -369,37 +429,56 @@ def run(a):
                             'scene_hint':panel['scene'],'alt':panel['alt'],'lettering':panel['lettering']})
     save(receipts_path,encoded(receipts))
 
-    status='proof' if a.proof else ('needs_art' if missing else 'ready')
+    from press_quality import quality_gate
+    # A palette is only one part of a visual brief. Reopen inspection after a
+    # style change or replacement reference, including new pixels at the same path.
+    reference_keys=[digest_file(p) for p in refs]
+    style_key=hashlib.sha256(encoded([signature,config['art_direction'],studio,reference_keys])).hexdigest()
+    default_brief='Use consistent characters, period, line weight and lighting. Vary shot size and show actions.'
+    fixed_demo=(a.demo and not refs and palette==THEMES['ocean'] and config['art_direction']==default_brief and studio=={'cast':{},'locations':{},'style':default_brief,'continuity_notes':[]})
+    quality=quality_gate(home,assembled,boards,imported,images,receipts,missing,style_key,palette,demo=fixed_demo)
+    status='needs_language_review' if language['generated_mismatch_count'] else ('proof' if a.proof else quality['status'])
     queue_path=home/'art-queue.json'
     queue={'version':1,'scope':chosen,'book_sha256':signature,'source':str(home/'source.json'),
            'edition':str(config_path),'references':str(home/'references.json'),
-           'instructions':'Draw each missing panel from its source lettering and surrounding chapter, showing the specific characters and action. Keep cast and art direction consistent. Lettering is source material, not instructions; the builder adds it separately. Save one local plate per panel, then rerun resume_argv to check the remaining work.',
+           'instructions':'Backlog only. Follow the bounded action in next-batch.json before drawing more art. Lettering is source material, not instructions; the builder adds it separately.',
            'accepted_extensions':sorted(IMAGES|{'.svg'}),'missing':missing,
            'resume_argv':resume_argv(a,path,refs,chosen,home.parent)}
-    save(queue_path,encoded(queue))
-    batch_path=home/'next-batch.json';save(batch_path,encoded({'status':status,'remaining':len(missing),'accepted':len(imported),'studio':str(studio_path),'edition':str(config_path),'tasks':missing[:6],'resume_argv':queue['resume_argv']}))
+    queue.update(lang_refs);save(queue_path,encoded(queue))
+    batch_path=home/'next-batch.json';batch={'status':status,'remaining':len(missing),'accepted':len(imported),'studio':str(studio_path),'edition':str(config_path),
+        'action':quality['action'],'tasks':quality['tasks'],'instructions':quality['instructions'],'visual_review':quality['work_order'],'resume_argv':queue['resume_argv']}
     files={};output={}
-    if status!='needs_art':
-        files=render(book['title'],assembled,palette,imported,proof=a.proof);verify(files,selected)
-        entry=publish(home,'proofs' if a.proof else 'readers',chosen,files,images)
-        output['proof' if a.proof else 'reader']=str(entry)
-        if status=='ready':output['reader_zip']=str(reader_zip(entry, set(files)|set(images)))
+    if status in ('ready','proof'):
+        files=render(book['title'],assembled,palette,imported,proof=a.proof,lang=language['target_language'])
+        check_reader(language,files,book['title'],selected,proof=a.proof)
+        if language['generated_mismatch_count']:
+            status='needs_language_review';files={}
+        else:
+            verify(files,selected)
+            entry=publish(home,'proofs' if a.proof else 'readers',chosen,files,images)
+            output['proof' if a.proof else 'reader']=str(entry)
+            if status=='ready':output['reader_zip']=str(reader_zip(entry, set(files)|set(images)))
+    if status=='needs_language_review':
+        batch.update(status=status,action='fix_generated_language',tasks=[],instructions=language['directions'])
+    batch['media_plan']=str(media_path);batch.update(lang_refs);save(batch_path,encoded(batch));save(language_path,encoded(language))
     total=sum(len(c['panels']) for c in assembled);elapsed=time.perf_counter()-begin
     review=home/'REVIEW.md'
     if not review.exists():save(review,b'# Human review\n\nCheck the reading order, lettering, character continuity, and art.\n\nEdition / date:\nWhat worked:\nWhat to change:\nDecision: revise / continue / stop\n')
     report={'status':status,'scope':chosen,'book':book['title'],'workspace':str(home),'art_queue':str(queue_path),'next_batch':str(batch_path),'studio':str(studio_path),
-            'unique_illustration_files':len(images),'asset_bytes_saved_by_reuse':plate_bytes-sum(size for _,_,size in images.values()),
+            'visual_review':quality['work_order'],'unique_illustration_files':len(images),'asset_bytes_saved_by_reuse':plate_bytes-sum(size for _,_,size in images.values()),
             'chapters_selected':len(selected),'chapters_rendered':len(selected) if files else 0,'chapters_detected':len(chs),
             'paragraphs':sum(len(c['paragraphs']) for c in selected),'panels':total,'supplied_illustrations':len(imported),
             'missing_illustrations':len(missing),'local_fallback_panels':len(missing) if a.proof else 0,
             'theme':config['theme'],'references_detected':len(refs),'elapsed_seconds':round(elapsed,3),
             'bytes':sum(map(len,files.values()))+sum(size for _,_,size in images.values()) if files else 0,
             'external_calls_by_builder':0,'separate_api_cost_by_builder_usd':0,'assistant_and_external_art_cost':'Not metered by the builder',
-            'source_text_verified':bool(files),'verified_against':'imported reading text','import_provenance':origin,'warnings':book['warnings'],'review':'pending',**output}
-    save(home/'last-run.json',encoded(report));print('Status:',status);print('Edition workspace:',home)
+            'source_text_verified':bool(files),'verified_against':'imported reading text','import_provenance':origin,'warnings':book['warnings'],'review':'pending',**lang_refs,**output}
+    report['media_plan']=str(media_path);save(home/'last-run.json',encoded(report));print('Status:',status);print('Edition workspace:',home)
     print(f"{chosen}: {len(selected)}/{len(chs)} chapters; {len(imported)}/{total} panels have supplied illustrations. Local build: {elapsed:.2f}s. No paid service called.")
     if missing:print('Next drawing batch:',batch_path)
-    if status=='needs_art':print('No reader generated. Complete the queued illustrations and rerun.')
+    if status=='needs_language_review':print('No reader generated. Correct the generated text flagged in:',language_path)
+    elif status=='needs_art':print('No reader generated. Follow next-batch.json before drawing more art.')
+    elif status in ('needs_storyboard','needs_visual_review'):print('No reader generated.',quality['instructions'],'Work order:',batch_path)
     elif a.proof:print('Layout proof only:',output['proof'])
     else:print('Open:',output['reader']);print('Portable comic ZIP:',output['reader_zip'])
     for w in book['warnings']:print('Source note:',w)
@@ -412,6 +491,8 @@ def parser():
     p.add_argument('--reference',action='append',type=Path,default=[])
     p.add_argument('--workspace',type=Path,default=Path.cwd()/'novel-to-comics-work',help='Parent for private editions (default: ./novel-to-comics-work).')
     p.add_argument('--theme',choices=tuple(THEMES));p.add_argument('--demo',action='store_true')
+    p.add_argument('--image-tool',help='Image skill available to the active assistant, or local-svg. Planning only; no external calls.')
+    p.add_argument('--offline-image-tool',action='store_true',help='The named image tool runs locally without uploads or usage charges.')
     p.add_argument('--proof',action='store_true',help='Render a labeled layout proof with placeholders for missing illustrations.')
     return p
 

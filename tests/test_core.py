@@ -8,6 +8,10 @@ import unittest
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]/'skills'/'novel-to-comics';sys.path.insert(0,str(ROOT))
 import comics
+if __package__:
+    from .test_quality import direct_fixture, attest_fixture
+else:
+    from test_quality import direct_fixture, attest_fixture
 from press_style import art_bytes, check_palette, THEMES
 
 class KitTests(unittest.TestCase):
@@ -17,21 +21,25 @@ class KitTests(unittest.TestCase):
         a=comics.parser().parse_args(['--inbox',str(self.box),'--workspace',str(self.work),*args]);
         with contextlib.redirect_stdout(io.StringIO()):return comics.run(a)
     def draw(self,report,limit=None):
+        direct_fixture(report, 'A green round buoy breaks through the white crest of a wave.')
         queue=json.loads(Path(report['art_queue']).read_bytes())
         for task in queue['missing'][:limit]:
             Path(task['suggested_output']).write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="#3a7"/></svg>')
         return queue
+    def reviewed(self,*args):
+        pending=self.runkit(*args);self.assertEqual(pending['status'],'needs_visual_review');attest_fixture(pending)
+        return self.runkit(*args)
     def cli(self,cwd,*args):
         return subprocess.run([sys.executable,'-B','-I',str(ROOT/'comics.py'),*args],cwd=cwd,stdin=subprocess.DEVNULL,capture_output=True,text=True)
     def test_noninteractive_must_ask_before_build(self):
         res=self.cli(self.r,'--workspace',str(self.work),'--demo');self.assertEqual(res.returncode,2);self.assertIn('whole book?',res.stderr);self.assertFalse(self.work.exists())
     def test_pilot_continuation_and_original_text(self):
-        pilot=self.runkit('--scope','pilot');self.draw(pilot);one=self.runkit('--scope','pilot')
+        pilot=self.runkit('--scope','pilot');self.draw(pilot);one=self.reviewed('--scope','pilot')
         self.assertEqual(one['status'],'ready');self.assertEqual(one['chapters_rendered'],3)
         old=Path(one['reader']);home=Path(one['workspace']);before=old.read_bytes();board=home/'boards/c001.json';contents=board.read_bytes()
         review=home/'REVIEW.md';review.write_text('Human notes.');pending=self.runkit('--scope','whole')
         self.assertEqual(pending['status'],'needs_art');self.assertNotIn('reader',pending);self.assertEqual(pending['supplied_illustrations'],one['panels'])
-        queue=self.draw(pending);self.assertEqual({t['chapter'] for t in queue['missing']},{4});two=self.runkit('--scope','whole')
+        queue=self.draw(pending);self.assertEqual({t['chapter'] for t in queue['missing']},{4});two=self.reviewed('--scope','whole')
         self.assertEqual(two['chapters_rendered'],4);self.assertEqual(old.read_bytes(),before);self.assertEqual(review.read_text(),'Human notes.')
         self.assertEqual(board.read_bytes(),contents);self.assertTrue((Path(two['reader']).parent/'ch004.html').exists());self.assertIn(b'&lt;wave&gt;',before)
         self.assertTrue(two['source_text_verified']);self.assertEqual(self.runkit('--scope','whole')['reader'],two['reader'])
@@ -52,6 +60,8 @@ class KitTests(unittest.TestCase):
         self.assertTrue((preview.parent/'art/c001-p001.svg').is_file());self.assertEqual(proof['theme'],'rose');self.assertEqual(proof['external_calls_by_builder'],0)
         self.assertEqual(self.runkit(*args)['status'],'needs_art');todo=self.draw(proof);self.assertNotIn(first['id'],[t['id'] for t in todo['missing']])
         # The handoff is executable argv, not shell text, and finishes the requested scope even from a different directory.
+        result=subprocess.run(todo['resume_argv'],cwd=self.r,capture_output=True,text=True);self.assertEqual(result.returncode,0,result.stderr)
+        pending=json.loads((home/'last-run.json').read_bytes());self.assertEqual(pending['status'],'needs_visual_review');attest_fixture(pending)
         result=subprocess.run(todo['resume_argv'],cwd=self.r,capture_output=True,text=True);self.assertEqual(result.returncode,0,result.stderr)
         ready=json.loads((home/'last-run.json').read_bytes());self.assertEqual(ready['status'],'ready');self.assertNotIn('proof',ready)
         self.assertEqual(ready['missing_illustrations'],0);self.assertEqual(ready['local_fallback_panels'],0)

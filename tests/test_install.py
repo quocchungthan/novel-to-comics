@@ -47,11 +47,17 @@ class InstallTests(unittest.TestCase):
         work=self.bookdir/'novel-to-comics-work';reports=list(work.rglob('last-run.json'));self.assertEqual(len(reports),1)
         report=reports[0];job=json.loads(report.read_bytes());self.assertEqual(job['status'],'needs_art');self.assertFalse(job.get('reader'));self.assertFalse(list(work.rglob('*.html')))
         self.assertFalse((skill/'novel-to-comics-work').exists());self.assertTrue((report.parent/'art-queue.json').is_file())
+        board=report.parent/'boards/c001.json';directed=json.loads(board.read_bytes());directed['panels'][0]['alt']='A gold lamp flickers against the blue-black fog.';board.write_text(json.dumps(directed))
         (report.parent/'art/c001-p001.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 60"><path fill="#182e44" d="M0 0h96v60H0z"/><path fill="#f1b04e" d="M40 15h16l-2 22H42z"/></svg>')
+        res=self.invoke(builder,*args);self.assertEqual(res.returncode,0,res.stderr);pending=json.loads(report.read_bytes());self.assertEqual(pending['status'],'needs_visual_review')
+        group=json.loads(Path(pending['next_batch']).read_bytes())['tasks'][0];self.assertIn('<img ',Path(group['sheet']).read_text(encoding='utf-8'))
+        # Simulated human review for this installed CLI fixture; nothing self-approves at build time.
+        review=self.invoke(skill/'press_quality.py','--workspace',pending['workspace'],'--group',group['group'],'--fingerprint',group['fingerprint'],'--human-reviewed','--notes','c001-p001: the gold taper narrows against a dark blue field in this test plate.')
+        self.assertEqual(review.returncode,0,review.stderr)
         res=self.invoke(builder,*args);self.assertEqual(res.returncode,0,res.stderr);ready=json.loads(report.read_bytes());self.assertEqual(ready['status'],'ready');reader=Path(ready['reader']);self.assertIn('A lamp flickered.',reader.read_text(encoding='utf-8'));self.assertTrue((reader.parent/'art/c001-p001.svg').is_file());self.assertTrue(ready['source_text_verified']);self.assertEqual(ready['chapters_rendered'],1)
 
         with ZipFile(ready['reader_zip']) as z:
-            self.assertEqual(set(z.namelist()),{'comic/index.html','comic/contents.html','comic/press.css','comic/art/c001-p001.svg'})
+            self.assertEqual(set(z.namelist()),{'comic/index.html','comic/contents.html','comic/press.css','comic/folio.svg','comic/art/c001-p001.svg'})
             self.assertEqual(z.read('comic/index.html'),reader.read_bytes())
 
     def test_existing_personal_skill_is_not_overwritten(self):
