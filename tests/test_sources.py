@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from zipfile import ZipFile
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'skills'/'novel-to-comics'))
 from press_sources import read_book
 
 
@@ -15,11 +15,43 @@ def fixture(path,version='3',source='<p>Hello, <em>quiet 🌊</em>.<br/>Second l
         z.writestr('META-INF/container.xml','<container><rootfiles><rootfile full-path="Pub/My.opf"/></rootfiles></container>');z.writestr('Pub/My.opf',package);z.writestr('Pub/folio X.xhtml',f'<html xmlns="http://www.w3.org/1999/xhtml"><body><section>{source}</section></body></html>');z.writestr('Pub/toc.xhtml','<html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><a href="folio%20X.xhtml#p">A first light</a></nav></body></html>');z.writestr('Pub/toc.ncx','<ncx><navMap><navPoint><navLabel><text>A first light</text></navLabel><content src="folio%20X.xhtml#p"/></navPoint></navMap></ncx>');
         if extra:z.writestr('META-INF/encryption.xml',extra)
 
+def anthology(path, sections):
+    """Synthetic titles/markup in spine order; None labels are deliberately not in the TOC."""
+    items=[];refs=[];links=[]
+    with ZipFile(path,'w') as z:
+        z.writestr('META-INF/container.xml','<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
+        for i,(label,body) in enumerate(sections):
+            name=f'leaf{i}.xhtml';items.append(f'<item id="s{i}" href="{name}" media-type="application/xhtml+xml"/>');refs.append(f'<itemref idref="s{i}"/>')
+            if label:links.append(f'<li><a href="{name}">{label}</a></li>')
+            z.writestr(name,f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>')
+        z.writestr('toc.xhtml','<html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>'+''.join(links)+'</ol></nav></body></html>')
+        z.writestr('book.opf','<package><manifest><item id="nav" properties="nav" href="toc.xhtml" media-type="application/xhtml+xml"/>'+''.join(items)+'</manifest><spine>'+''.join(refs)+'</spine></package>')
+
+
 class SourceTests(unittest.TestCase):
     def setUp(self):self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.path=Path(self.tmp.name)/'not a standard name — 海.EPUB'
     def test_epub_versions(self):
         for v in ('2','3'):
             fixture(self.path,v);b=read_book(self.path);self.assertEqual(b['title'],'Été');self.assertEqual(b['chapters'],[{'title':'A first light','paragraphs':[{'text':'Hello, quiet 🌊.\nSecond line.','italics':[[7,14]]}]}])
+    def test_anthology_skips_standalone_signup_not_story(self):
+        signup=('<p>Thank you for downloading this ebook.</p><p>Get a free ebook when you join our mailing list. '
+                'Plus, receive book news and new releases.</p><p><a href="https://example.invalid/list">Click here to sign up</a></p>'
+                '<p>or visit us online to sign up at</p><p>books.example.invalid/list</p><p>Already a subscriber? Confirm your email.</p>')
+        mixed='Sign up for our newsletter. I folded the note into a paper boat.'
+        dialogue='“Subscribe to the newsletter,” the stranger whispered.'
+        anthology(self.path,[(None,signup),('The Paper Boat',f'<p>{mixed}</p>'),('The Bell',f'<p>{dialogue}</p>'),('Night Watch','<p>It rang once.</p>')])
+        book=read_book(self.path);self.assertEqual([ch['title'] for ch in book['chapters']],['The Paper Boat','The Bell','Night Watch'])
+        self.assertEqual([ch['paragraphs'][0]['text'] for ch in book['chapters']],[mixed,dialogue,'It rang once.'])
+        self.assertTrue(any('Excluded standalone publisher signup page: leaf0' in w for w in book['warnings']))
+        self.assertTrue(any('Retained' in w and 'leaf1' in w for w in book['warnings']))
+    def test_publisher_shop_table_does_not_break_narrative_import(self):
+        catalog='<div class="buylink_container"><p>More from the Author</p><table><tr><td>Other books</td></tr></table></div>'
+        anthology(self.path,[('The Landing','<p>One bird landed.</p>'),(None,catalog)])
+        b=read_book(self.path);self.assertEqual([c['title'] for c in b['chapters']],['The Landing']);self.assertTrue(any('recommendation catalog' in w for w in b['warnings']))
+    def test_unlisted_prose_outside_numbered_outline_is_retained(self):
+        anthology(self.path,[(None,'<p>Before the bell, the sea was still.</p>'),('Chapter One','<p>It rang.</p>'),('Chapter Two','<p>It stopped.</p>'),(None,'<p>Subscribe to our newsletter for book news!</p>')])
+        book=read_book(self.path);self.assertEqual(len(book['chapters']),3);self.assertEqual(book['chapters'][0]['paragraphs'][0]['text'],'Before the bell, the sea was still.')
+        self.assertTrue(any('Retained unlisted' in w for w in book['warnings']));self.assertTrue(any('Excluded standalone publisher signup' in w for w in book['warnings']))
     def test_text_chapters_unicode_and_breaks(self):
         p=self.path.with_suffix('.TXT');p.write_bytes(b'\xef\xbb\xbf'+ '# ✨\r\nLine one\r\nline two\r\n\r\nMore.\r\n# 終\r\n“好。”'.encode());c=read_book(p)['chapters'];self.assertEqual([x['title'] for x in c],['✨','終']);self.assertEqual(c[0]['paragraphs'][0]['text'],'Line one\nline two')
     def test_reject_drm_fixed_and_unsafe_paths(self):

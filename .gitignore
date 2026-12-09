@@ -1,4 +1,4 @@
-# Default deny: personal books, references, credentials, art and generated editions never belong in the tool repo.
+# Allowlist release files; never include a user's books, references, art, or workspaces.
 /*
 !/.gitignore
 !/.gitattributes
@@ -7,42 +7,34 @@
 !/AGENTS.md
 !/CLAUDE.md
 !/comics.py
-!/press_sources.py
-!/press_render.py
-!/press_style.py
-!/docs/
-/docs/*
-!/docs/production.md
-!/examples/
-/examples/*
-!/examples/Signal at Low Tide.txt
-!/examples/demo-plates.svg
+!/install.py
 !/skills/
 /skills/*
 !/skills/novel-to-comics/
 /skills/novel-to-comics/*
 !/skills/novel-to-comics/SKILL.md
+!/skills/novel-to-comics/LICENSE
+!/skills/novel-to-comics/comics.py
+!/skills/novel-to-comics/press_render.py
+!/skills/novel-to-comics/press_sources.py
+!/skills/novel-to-comics/press_style.py
+!/skills/novel-to-comics/docs/
+/skills/novel-to-comics/docs/*
+!/skills/novel-to-comics/docs/production.md
+!/skills/novel-to-comics/docs/art-direction.md
+!/skills/novel-to-comics/examples/
+/skills/novel-to-comics/examples/*
+!/skills/novel-to-comics/examples/Signal at Low Tide.txt
+!/skills/novel-to-comics/examples/demo-plates.svg
 !/.github/
 /.github/*
 !/.github/copilot-instructions.md
-!/.claude/
-/.claude/*
-!/.claude/skills/
-/.claude/skills/*
-!/.claude/skills/novel-to-comics/
-/.claude/skills/novel-to-comics/*
-!/.claude/skills/novel-to-comics/SKILL.md
-!/.agents/
-/.agents/*
-!/.agents/skills/
-/.agents/skills/*
-!/.agents/skills/novel-to-comics/
-/.agents/skills/novel-to-comics/*
-!/.agents/skills/novel-to-comics/SKILL.md
 !/tests/
 /tests/*
 !/tests/test_core.py
 !/tests/test_sources.py
+!/tests/test_install.py
+!/tests/check_claude_discovery.py
 !/inbox/
 /inbox/*
 !/inbox/.gitkeep

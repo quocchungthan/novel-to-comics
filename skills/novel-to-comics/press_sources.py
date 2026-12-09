@@ -33,6 +33,31 @@ def plain(path):
     if pars:chapters.append({'title':title,'paragraphs':pars})
     check(chapters,'No text paragraphs in this book.');return {'title':path.stem,'chapters':chapters,'warnings':(['No chapter divisions found; this text is one section.'] if len(chapters)==1 else [])}
 
+# Only remove a *whole spine document* when its language is consistently promotional.
+# A mention in dialogue, a signup link after a story, or an unlisted chapter is not enough.
+_SIGNUP=re.compile(r'\b(?:sign[ -]?up|subscrib(?:e|er)|join (?:our|the) (?:mailing list|newsletter|reader[s’\']* (?:club|list)))\b',re.I)
+_OFFER=re.compile(r'\b(?:newsletters?|mailing list|new releases?|book (?:news|deals|recommendations)|(?:free|this) e-?books?|publisher updates?|exclusive (?:offers|reads))\b',re.I)
+_PROMO_LINE=re.compile(
+    r'^(?:sign[ -]?up\b|subscribe\b|join (?:our|the)\b.*\b(?:newsletter|mailing list|book club|readers?)\b|'
+    r'(?:click|tap) (?:here|below|the (?:link|button))\b|'
+    r'we hope you enjoyed reading\b|(?:thank you|thanks) for (?:reading|downloading|purchasing)\b|(?:already (?:a |an )?subscriber|'
+    r'(?:please )?(?:enter|provide|confirm) your (?:e-?mail|address)|you(?: will|’ll|\'ll) (?:continue to |also )?(?:get|receive))\b|'
+    r'(?:plus,? )?(?:get|receive|discover|download|claim)\b.*\b(?:updates?|news|deals|books?|e-?books?|offers?|recommendations?)\b|'
+    r'(?:or )?(?:visit us (?:online|at)|visit (?:www\.|https?://)|learn more at|terms (?:and|&) conditions|privacy policy|https?://|www\.)|'
+    r'(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?[.!]?$|(?:the |our )?(?:newsletter|mailing list)[.!:]?$|'
+    r'(?:[\w&’\'-]+ ){0,4}(?:press|publishers?|publishing|books)[.!]?$)',re.I)
+
+
+def signup_page(heading,blocks):
+    lines=[' '.join(v.split()) for v in [heading or '']+[p['text'] for p in blocks] if v.strip()]
+    full=' '.join(lines)
+    if not (_SIGNUP.search(full) and _OFFER.search(full)):return None
+    # Check sentences within paragraphs as well: a pasted CTA does not license dropping prose.
+    parts=[s for line in lines for s in re.split(r'(?<=[.!?])\s+',line)]
+    if len(full.split())<=250 and all(_PROMO_LINE.match(s) for s in parts):return 'exclude'
+    return 'retain'
+
+
 def epub(path):
     warnings=[];chapters=[];count=0
     with ZipFile(path) as z:
@@ -64,20 +89,30 @@ def epub(path):
                 for a in nav.findall('.//{*}a'):
                     href=a.get('href','');label=text(a).strip()
                     if href and label:outline.setdefault(link(navfile,href),label)
-        # A numbered narrative outline distinguishes untitled outer advertising inserts from story.
+        # An outline helps flag uncertain outer material; absence from a TOC is not evidence of an ad.
         spine_names=[link(opf,items[x.attrib['idref']].attrib['href']) for x in references]
         marked=[i for i,n in enumerate(spine_names) if re.match(r'^(?:chapter\s+\S|prologue\b|epilogue\b)',outline.get(n,'').strip(),re.I)]
         for idx,ref in enumerate(references):
             item=items.get(ref.get('idref'));check(item is not None,'Spine refers to an unknown item.');n=link(opf,item.attrib['href']);props=item.get('properties','').split()
             if ref.get('linear','yes')=='no' or 'nav' in props:warnings.append('Skipped non-reading/navigation item: '+n);continue
             label=outline.get(n,'').strip().casefold(); outer=marked and (idx<marked[0] or idx>marked[-1]);
-            if label in {'cover','dedication','contents','copyright','title page','about the author','author’s note',"author's note"} or (outer and n not in outline and len(marked)>1):
+            if label in {'cover','dedication','contents','copyright','title page','about the author','author’s note',"author's note"}:
                 warnings.append('Excluded publication matter outside the narrative outline: '+n);continue
             check('rendition:layout-pre-paginated' not in ref.get('properties','').split(),'Fixed layout is not supported.')
             check(item.get('media-type') in ('application/xhtml+xml','text/html'),'Unsupported linear spine item: '+n);doc=xml(n);body=doc.find('.//{*}body');check(body is not None,'Missing XHTML body: '+n)
             def roles(el):return set(el.get('{http://www.idpf.org/2007/ops}type','').split())
             skip={'cover','toc','titlepage','copyright-page','landmarks','page-list'}
             if roles(body)&skip or (len(body)==1 and roles(body[0])&skip):warnings.append('Skipped labeled publication matter: '+n);continue
+            # Publisher catalog tables are not narrative tables. Require the actual
+            # buy-link container and heading, not merely a book-related word in prose.
+            if (len(body)==1 and 'buylink_container' in body[0].get('class','').split()
+                    and re.match(r'^\s*(more from the author|also by the author)\b',' '.join(body.itertext()),re.I)):
+                warnings.append('Excluded publisher recommendation catalog: '+n);continue
+            # An explicitly coded front-matter unit before a numbered narrative spine
+            # (unlike an arbitrary unlisted prologue) is not pilot chapter one.
+            if (len(marked)>1 and idx<marked[0] and n not in outline and
+                    re.fullmatch(r'(?:fm|frontmatter)[_-]?\d+',ref.get('idref',''),re.I)):
+                warnings.append('Excluded coded front matter before narrative: '+n);continue
             blocks=[];heading=None
             def read_block(el):
                 parts=[];its=[];off=0
@@ -114,6 +149,11 @@ def epub(path):
                 if heading and heading.strip():
                     warnings.append('Heading-only section divider (not counted as a narrative chapter): '+heading.strip());continue
                 else: warnings.append('No readable text (image or blank spine item): '+n);continue
+            signup=signup_page(heading,blocks)
+            if signup=='exclude' and idx not in marked:
+                warnings.append('Excluded standalone publisher signup page: '+n);continue
+            if signup:warnings.append('Retained possible narrative containing signup language; review this section: '+n)
+            elif outer and n not in outline:warnings.append('Retained unlisted section outside the narrative outline; review: '+n)
             chapters.append({'title':(heading or outline.get(n) or 'Section '+str(len(chapters)+1)).strip(),'paragraphs':blocks})
     check(chapters,'No readable text in this EPUB. Scans require a separate accessible text edition.');return {'title':title,'chapters':chapters,'warnings':list(dict.fromkeys(warnings))}
 
