@@ -69,13 +69,17 @@ jobs:
     environment: claude-online
     timeout-minutes: ${{ fromJSON(inputs.timeout_minutes) }}
     env:
-      CLAUDE_CODE_USE_FOUNDRY: "1"
-      ANTHROPIC_FOUNDRY_BASE_URL: ${{ vars.FOUNDRY_BASE_URL }}   # one Foundry endpoint for every model
-      ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.FOUNDRY_API_KEY }}
-      ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ vars.MODEL_OPUS }}
-      ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ vars.MODEL_SONNET }}
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ vars.MODEL_HAIKU }}
-      MODEL_FABLE: ${{ vars.MODEL_FABLE }}   # reserved: the CLI has no documented setting for it yet
+      # The CLI talks Anthropic to a local LiteLLM proxy, which forwards to Foundry OpenAI deployments.
+      ANTHROPIC_BASE_URL: http://127.0.0.1:4000
+      ANTHROPIC_AUTH_TOKEN: local-proxy-token
+      ANTHROPIC_DEFAULT_OPUS_MODEL: opus-slot
+      ANTHROPIC_DEFAULT_SONNET_MODEL: sonnet-slot
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku-slot
+      FOUNDRY_OPENAI_BASE_URL: ${{ vars.FOUNDRY_OPENAI_BASE_URL }}
+      FOUNDRY_API_KEY: ${{ secrets.FOUNDRY_API_KEY }}
+      MODEL_OPUS: ${{ vars.MODEL_OPUS }}
+      MODEL_SONNET: ${{ vars.MODEL_SONNET }}
+      MODEL_HAIKU: ${{ vars.MODEL_HAIKU }}
       NOVEL_TO_COMICS_BROWSER: /usr/bin/google-chrome
     steps:
       - uses: actions/checkout@v4
@@ -90,6 +94,26 @@ jobs:
         with:
           node-version: 22
       - run: npm install -g @anthropic-ai/claude-code
+      - name: Start the model proxy (Anthropic API -> Foundry OpenAI)
+        run: |
+          pip install --quiet 'litellm[proxy]'
+          cat > "$RUNNER_TEMP/litellm.yaml" <<EOF
+          model_list:
+            - model_name: opus-slot
+              litellm_params: { model: "openai/${MODEL_OPUS}", api_base: "${FOUNDRY_OPENAI_BASE_URL}", api_key: "os.environ/FOUNDRY_API_KEY" }
+            - model_name: sonnet-slot
+              litellm_params: { model: "openai/${MODEL_SONNET}", api_base: "${FOUNDRY_OPENAI_BASE_URL}", api_key: "os.environ/FOUNDRY_API_KEY" }
+            - model_name: haiku-slot
+              litellm_params: { model: "openai/${MODEL_HAIKU}", api_base: "${FOUNDRY_OPENAI_BASE_URL}", api_key: "os.environ/FOUNDRY_API_KEY" }
+          litellm_settings: { drop_params: true }
+          EOF
+          nohup litellm --config "$RUNNER_TEMP/litellm.yaml" --port 4000 > "$RUNNER_TEMP/litellm.log" 2>&1 &
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:4000/health/liveliness >/dev/null && exit 0; sleep 2; done
+          echo "::error::proxy did not start"; tail -30 "$RUNNER_TEMP/litellm.log"; exit 1
+      - name: Smoke test one model call
+        run: |
+          curl -fsS http://127.0.0.1:4000/v1/messages -H 'content-type: application/json' -H 'x-api-key: local-proxy-token' -H 'anthropic-version: 2023-06-01' \
+            -d '{"model":"haiku-slot","max_tokens":16,"messages":[{"role":"user","content":"Say ok"}]}' | head -c 400; echo
       - name: Install skills and Foundry image config
         env:
           FLUX_URL: ${{ secrets.FLUX_URL }}
