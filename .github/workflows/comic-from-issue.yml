@@ -83,7 +83,7 @@ jobs:
     outputs:
       artifact_url: ${{ steps.up.outputs.artifact-url }}
       pr_url: ${{ steps.pr.outputs.url }}
-      leak: ${{ steps.loop.outputs.reason }}${{ steps.scan_run.outputs.reason }}${{ steps.scan_fix.outputs.reason }}
+      leak: ${{ steps.loop.outputs.reason }}${{ steps.scan_run.outputs.reason }}${{ steps.scan_fix.outputs.reason }}${{ steps.scan_final.outputs.reason }}
     timeout-minutes: 120   # hard cap; the loop below enforces the timeout_minutes input itself
     permissions:
       contents: write        # only the fix-proposal step gets the token, to push a branch
@@ -244,8 +244,19 @@ jobs:
             --title "Proposed fix from comic run ${{ github.run_id }}" \
             --body "Machine-proposed change after a comic run for issue #${{ inputs.issue_number }}. Run: $RUN_URL. It changes skills/ only and the test suite passed. Review it like any other change; nothing here was merged automatically.")
           echo "url=$url" >> "$GITHUB_OUTPUT"
-      - id: up
+      - name: Scan the artifact files once more right before upload
+        id: scan_final
         if: ${{ always() && steps.loop.outputs.reason == '' && steps.scan_run.outcome != 'failure' }}
+        env:
+          SCAN_ENV: FOUNDRY_API_KEY,FLUX_KEY,FLUX_URL,ANTHROPIC_AUTH_TOKEN
+          FOUNDRY_API_KEY: ${{ secrets.FOUNDRY_API_KEY }}
+          FLUX_KEY: ${{ secrets.FLUX_KEY }}
+          FLUX_URL: ${{ secrets.FLUX_URL }}
+        run: |
+          [ -d work/novel-to-comics-work ] || exit 0
+          python3 -I "$RUNNER_TEMP/scan_secrets.py" work/novel-to-comics-work
+      - id: up
+        if: ${{ always() && steps.loop.outputs.reason == '' && steps.scan_run.outcome != 'failure' && steps.scan_final.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           retention-days: 30
