@@ -24,7 +24,7 @@ on:
 
 permissions:
   contents: read
-  issues: read
+  issues: read   # the report job raises this to write for its own run only
 
 concurrency:
   group: comic-${{ inputs.issue_number }}
@@ -80,6 +80,8 @@ jobs:
     if: needs.fetch.outputs.found == 'true'
     runs-on: ubuntu-latest
     environment: claude-online
+    outputs:
+      artifact_url: ${{ steps.up.outputs.artifact-url }}
     timeout-minutes: ${{ fromJSON(inputs.timeout_minutes) }}
     env:
       # The CLI talks Anthropic to a local LiteLLM proxy, which forwards to Foundry OpenAI deployments.
@@ -109,7 +111,8 @@ jobs:
       - run: npm install -g @anthropic-ai/claude-code
       - name: Start the model proxy (Anthropic API -> Foundry OpenAI)
         run: |
-          pip install --quiet 'litellm[proxy]'
+          python3 -m venv "$RUNNER_TEMP/llm"
+          "$RUNNER_TEMP/llm/bin/pip" install --quiet 'litellm[proxy]'
           cat > "$RUNNER_TEMP/litellm.yaml" <<EOF
           model_list:
             - model_name: opus-slot
@@ -120,7 +123,7 @@ jobs:
               litellm_params: { model: "openai/${MODEL_HAIKU}", api_base: "${FOUNDRY_OPENAI_BASE_URL}", api_key: "os.environ/FOUNDRY_API_KEY" }
           litellm_settings: { drop_params: true }
           EOF
-          nohup litellm --config "$RUNNER_TEMP/litellm.yaml" --port 4000 > "$RUNNER_TEMP/litellm.log" 2>&1 &
+          nohup "$RUNNER_TEMP/llm/bin/litellm" --config "$RUNNER_TEMP/litellm.yaml" --port 4000 > "$RUNNER_TEMP/litellm.log" 2>&1 &
           for i in $(seq 1 60); do curl -fs http://127.0.0.1:4000/health/liveliness >/dev/null && exit 0; sleep 2; done
           echo "::error::proxy did not start"; tail -30 "$RUNNER_TEMP/litellm.log"; exit 1
       - name: Smoke test one model call
@@ -154,11 +157,42 @@ jobs:
               --allowedTools "Bash Read Write Edit Glob Grep Agent" || true
             if grep -qs '"status": *"ready"' novel-to-comics-work/*/last-run.json; then break; fi
           done
-      - if: always()
+      - id: up
+        if: always()
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 30
           name: comic-issue-${{ inputs.issue_number }}
           path: |
             work/novel-to-comics-work/**/last-run.json
             work/novel-to-comics-work/**/*.zip
           if-no-files-found: warn
+
+  report:
+    # Closes the loop: comment the outcome and the artifact link on the issue. Status and links only, never book text.
+    needs: [fetch, make]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      N: ${{ inputs.issue_number }}
+      FETCH: ${{ needs.fetch.result }}
+      FOUND: ${{ needs.fetch.outputs.found }}
+      MAKE: ${{ needs.make.result }}
+      ART: ${{ needs.make.outputs.artifact_url }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          set -eu
+          [[ "$N" =~ ^[0-9]+$ ]] || exit 0
+          if [ "$FETCH" != success ]; then msg="The comic run could not read this issue (fetch: $FETCH)."
+          elif [ "$FOUND" != true ]; then msg="No book file (.zip, .docx, .txt, .md ...) was found in this issue, so nothing was made."
+          elif [ "$MAKE" = success ]; then msg="Comic run finished."
+          elif [ "$MAKE" = cancelled ]; then msg="Comic run was cancelled or not approved."
+          else msg="Comic run ended without finishing (make: $MAKE); any partial results were still saved."; fi
+          body="$msg"$'\n\n'"- Run: $RUN"
+          [ -n "$ART" ] && body="$body"$'\n'"- Result artifact (needs repo access, kept 30 days): $ART"
+          gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body "$body"
