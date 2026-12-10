@@ -94,10 +94,6 @@ jobs:
       ANTHROPIC_DEFAULT_OPUS_MODEL: opus-slot
       ANTHROPIC_DEFAULT_SONNET_MODEL: sonnet-slot
       ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku-slot
-      FOUNDRY_OPENAI_BASE_URL: ${{ vars.FOUNDRY_OPENAI_BASE_URL }}
-      MODEL_OPUS: ${{ vars.MODEL_OPUS }}
-      MODEL_SONNET: ${{ vars.MODEL_SONNET }}
-      MODEL_HAIKU: ${{ vars.MODEL_HAIKU }}
       NOVEL_TO_COMICS_BROWSER: /usr/bin/google-chrome
     steps:
       - uses: actions/checkout@v4
@@ -117,7 +113,13 @@ jobs:
       - run: npm install -g @anthropic-ai/claude-code
       - name: Start the model proxy (Anthropic API -> Foundry OpenAI)
         env:
-          FOUNDRY_API_KEY: ${{ secrets.FOUNDRY_API_KEY }}   # only this step (and so the proxy) sees it
+          # Secrets, not variables: GitHub masks secrets in logs but prints variables in clear text.
+          # Only this step (and so the proxy) sees them.
+          FOUNDRY_API_KEY: ${{ secrets.FOUNDRY_API_KEY }}
+          FOUNDRY_OPENAI_BASE_URL: ${{ secrets.FOUNDRY_OPENAI_BASE_URL }}
+          MODEL_OPUS: ${{ secrets.MODEL_OPUS }}
+          MODEL_SONNET: ${{ secrets.MODEL_SONNET }}
+          MODEL_HAIKU: ${{ secrets.MODEL_HAIKU }}
         run: |
           # Random per-run key: the proxy requires one, and the CLI presents the same value.
           key="sk-$(openssl rand -hex 24)"
@@ -138,7 +140,7 @@ jobs:
           EOF
           nohup "$RUNNER_TEMP/llm/bin/litellm" --config "$RUNNER_TEMP/litellm.yaml" --port 4000 > "$RUNNER_TEMP/litellm.log" 2>&1 &
           for i in $(seq 1 60); do curl -fs http://127.0.0.1:4000/health/liveliness >/dev/null && exit 0; sleep 2; done
-          echo "::error::proxy did not start"; tail -30 "$RUNNER_TEMP/litellm.log"; exit 1
+          echo "::error::proxy did not start"; tail -8 "$RUNNER_TEMP/litellm.log" | cut -c1-160; exit 1
       - name: Smoke test one model call
         run: |
           curl -fsS http://127.0.0.1:4000/v1/messages -H 'content-type: application/json' -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -H 'anthropic-version: 2023-06-01' \
