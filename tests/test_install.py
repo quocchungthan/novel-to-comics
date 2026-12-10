@@ -64,6 +64,16 @@ class InstallTests(unittest.TestCase):
         loc=self.home/'.agents/skills/novel-to-comics';loc.mkdir(parents=True);f=loc/'SKILL.md';f.write_text('my own skill')
         self.install('codex',ok=False);self.assertEqual(f.read_text(),'my own skill')
 
+    def test_optional_foundry_install_and_unmanaged_protection(self):
+        self.install('copilot','--with-foundry-media')
+        loc=self.home/'.copilot/skills/foundry-media'
+        self.assertTrue((loc/'SKILL.md').is_file());self.assertTrue((loc/'generate.py').is_file())
+        self.install('copilot','--with-foundry-media','--check')
+        (loc/'SKILL.md').write_text('local edit')
+        (self.checkout/'skills/foundry-media/SKILL.md').write_text('upstream change')
+        self.install('copilot','--with-foundry-media',ok=False)
+        self.assertEqual((loc/'SKILL.md').read_text(),'local edit')
+
     def test_managed_update_preserves_backup_and_refuses_local_edits(self):
         self.install('copilot');loc=self.home/'.copilot/skills/novel-to-comics';entry=loc/'SKILL.md';original=entry.read_bytes()
         src=self.checkout/'skills/novel-to-comics/SKILL.md';src.write_bytes(original+b'\nrevision\n');self.install('copilot');self.assertEqual(entry.read_bytes(),src.read_bytes());self.assertTrue(any(p.read_bytes()==original for p in (self.home/'.copilot/novel-to-comics-backups').glob('*/SKILL.md')))

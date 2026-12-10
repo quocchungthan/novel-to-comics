@@ -16,6 +16,8 @@ Make an illustrated, offline comic without rewriting the book.
 
 If an image tool such as Foundry is available, the assistant prefers it for new artwork and asks before uploading material or spending money. Offline drawing is still supported.
 
+To install the optional FLUX.2 Pro image skill alongside the comic skill, run `python -IB install.py --client copilot --with-foundry-media` (use the appropriate client). It reads an existing endpoint and key locally; installation makes no network calls. See [Foundry media](skills/foundry-media/SKILL.md) for approval, configuration, and usage.
+
 Next time in Claude Code, type **`/novel-to-comics`** in any book folder.
 
 **Inputs:** DRM-free EPUB, TXT, Markdown, HTML, DOCX, ODT, and FB2. PDF, scans, and older formats may need a local converter or OCR. Python 3.8+ is required. No image API key is required. Ask for the illustrated demo if you don’t have a book yet.

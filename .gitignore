@@ -11,6 +11,10 @@
 !/install.py
 !/skills/
 /skills/*
+!/skills/foundry-media/
+/skills/foundry-media/*
+!/skills/foundry-media/SKILL.md
+!/skills/foundry-media/generate.py
 !/skills/novel-to-comics/
 /skills/novel-to-comics/*
 !/skills/novel-to-comics/SKILL.md
@@ -49,6 +53,7 @@
 !/tests/test_language.py
 !/tests/test_quality.py
 !/tests/test_direction.py
+!/tests/test_foundry_media.py
 !/tests/check_claude_discovery.py
 !/inbox/
 /inbox/*
