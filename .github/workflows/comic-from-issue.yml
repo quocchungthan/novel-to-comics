@@ -95,6 +95,9 @@ jobs:
       ANTHROPIC_DEFAULT_SONNET_MODEL: sonnet-slot
       ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku-slot
       NOVEL_TO_COMICS_BROWSER: /usr/bin/google-chrome
+      # Usage tracking (admin-netlify). Canonical price-table names per slot; the real deployment names stay secret.
+      # Override with a repository variable TRACK_MODEL_MAP (JSON) if a secret ever points at a different model.
+      TRACK_MODEL_MAP: ${{ vars.TRACK_MODEL_MAP || '{"opus-slot":"gpt-6.2-astra","sonnet-slot":"gpt-6.2-sol","haiku-slot":"gpt-5.4-mini"}' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,6 +106,12 @@ jobs:
           persist-credentials: false   # the model-driven steps must not find a push token on disk
       - name: Keep a trusted copy of the credential scanner
         run: cp src/.github/scan_secrets.py "$RUNNER_TEMP/scan_secrets.py" && chmod 444 "$RUNNER_TEMP/scan_secrets.py"
+      - name: Keep a trusted copy of the usage tracking code and start the run record
+        env:
+          ISSUE: ${{ inputs.issue_number }}
+        run: |
+          cp -r src/.github/tracking "$RUNNER_TEMP/tracking" && chmod -R a-w "$RUNNER_TEMP/tracking"
+          python3 -I "$RUNNER_TEMP/tracking/run_event.py" start || echo "::warning::usage tracking did not start; the run continues untracked"
       - uses: actions/download-artifact@v4
         with:
           name: book
@@ -151,8 +160,9 @@ jobs:
               litellm_params: { model: "openai/${MODEL_SONNET}", api_base: "${FOUNDRY_OPENAI_BASE_URL}", api_key: "os.environ/FOUNDRY_API_KEY" }
             - model_name: haiku-slot
               litellm_params: { model: "openai/${MODEL_HAIKU}", api_base: "${FOUNDRY_OPENAI_BASE_URL}", api_key: "os.environ/FOUNDRY_API_KEY" }
-          litellm_settings: { drop_params: true }
+          litellm_settings: { drop_params: true, callbacks: track_callback.proxy_handler_instance }
           EOF
+          cp "$RUNNER_TEMP/tracking/track_callback.py" "$RUNNER_TEMP/track_callback.py"   # LiteLLM loads callbacks from the config's folder
           nohup "$RUNNER_TEMP/llm/bin/litellm" --config "$RUNNER_TEMP/litellm.yaml" --port 4000 > "$RUNNER_TEMP/litellm.log" 2>&1 &
           for i in $(seq 1 60); do curl -fs http://127.0.0.1:4000/health/liveliness >/dev/null && exit 0; sleep 2; done
           echo "::error::proxy did not start"; tail -8 "$RUNNER_TEMP/litellm.log" | cut -c1-160; exit 1
@@ -294,6 +304,16 @@ jobs:
             work/novel-to-comics-work/**/last-run.json
             work/novel-to-comics-work/**/*.zip
           if-no-files-found: warn
+      - name: Send usage to the tracker
+        if: ${{ always() }}
+        continue-on-error: true
+        env:
+          # Only this step holds the tracker token; the proxy and the model-driven steps never see it.
+          COMIC_TRACKER_URL: ${{ secrets.COMIC_TRACKER_URL }}
+          COMIC_TRACKER_TOKEN: ${{ secrets.COMIC_TRACKER_TOKEN }}
+          ISSUE: ${{ inputs.issue_number }}
+          JOB_STATUS: ${{ job.status }}
+        run: python3 -I "$RUNNER_TEMP/tracking/run_event.py" finish
 
   report:
     # Closes the loop: comment the outcome and the artifact link on the issue. Status and links only, never book text.
