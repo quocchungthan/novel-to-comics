@@ -42,10 +42,14 @@
 !/.github/
 /.github/*
 !/.github/copilot-instructions.md
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/comic-from-issue.yml
 !/tests/
 /tests/*
 !/tests/test_core.py
 !/tests/test_sources.py
+!/tests/test_lettering.py
 !/tests/test_install.py
 !/tests/test_reader.py
 !/tests/test_documents.py
