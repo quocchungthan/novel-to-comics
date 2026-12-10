@@ -53,7 +53,7 @@ def make_payload(prompt, model, references):
     return payload
 
 
-def generate(config_dir, prompt_file, output, model, references):
+def generate(config_dir, prompt_file, output, model, references, timeout=290):
     if output.exists():
         raise ValueError('Output already exists; choose a new file.')
     if output.suffix.lower() != '.png':
@@ -67,7 +67,7 @@ def generate(config_dir, prompt_file, output, model, references):
     request = Request(endpoint, data=json.dumps(payload).encode('utf-8'),
                       headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key}, method='POST')
     try:
-        with build_opener(NoRedirect()).open(request, timeout=180) as response:
+        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
             body = response.read(MAX_RESPONSE + 1)
     except HTTPError as exc:
         raise ValueError('Foundry request failed with HTTP status ' + str(exc.code) + '; no automatic retry.') from None
@@ -93,12 +93,13 @@ def main(argv=None):
     parser.add_argument('--config-dir', type=Path, default=Path.home() / '.secrets-foundry')
     parser.add_argument('--model', default='FLUX.2-pro', help='Foundry deployment name')
     parser.add_argument('--reference', type=Path, action='append', default=[])
+    parser.add_argument('--timeout', type=int, default=290, help='Seconds to wait; the service gateway itself gives up near 300')
     parser.add_argument('--approved', action='store_true', help='Confirm the required prior user approval')
     args = parser.parse_args(argv)
     if not args.approved:
         parser.error('Explicit approval is required before a paid request.')
     try:
-        generate(args.config_dir, args.prompt_file, args.output, args.model, args.reference)
+        generate(args.config_dir, args.prompt_file, args.output, args.model, args.reference, args.timeout)
     except (OSError, ValueError) as exc:
         # OS exceptions may include private paths; do not print their details.
         print('Generation stopped: ' + (str(exc) if isinstance(exc, ValueError) else 'local file error.'), file=sys.stderr)

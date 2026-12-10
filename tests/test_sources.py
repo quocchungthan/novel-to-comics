@@ -58,6 +58,17 @@ class SourceTests(unittest.TestCase):
         for opts in ({'extra':'<encryption><EncryptionMethod Algorithm="secret"/></encryption>'},{'fixed':True},{'href':'../../skip.xhtml'}):
             fixture(self.path,**opts)
             with self.assertRaises(ValueError):read_book(self.path)
+    def test_praise_and_dedication_are_not_pilot_chapters_and_scene_breaks_split(self):
+        scene=lambda n:'<p>'+' '.join(['word%d'%n]*700)+'</p>'
+        story=scene(1)+'<p>*&#160;&#160;*&#160;&#160;*</p>'+scene(2)+'<p>*&#160;&#160;*&#160;&#160;*</p>'+scene(3)+'<p>*&#160;&#160;*&#160;&#160;*</p>'+scene(4)
+        anthology(self.path,[('Praise',"<p><i>Praise for Tide</i></p><p>“Thrilling.”</p><p>—The Paper</p>"),(None,'<p>For Tabby</p><p>Still.</p>'),('Tide',story)])
+        b=read_book(self.path);self.assertEqual(len(b['chapters']),2)  # 4 scenes of 700 words -> 2 sections of >=1000 words
+        self.assertTrue(all('word' in p['text'] for c in b['chapters'] for p in c['paragraphs']))
+        self.assertFalse(any(p['text'].strip().startswith('*') for c in b['chapters'] for p in c['paragraphs']))
+        self.assertTrue(any('review blurbs' in w for w in b['warnings']));self.assertTrue(any('dedication' in w for w in b['warnings']));self.assertTrue(any('scene breaks' in w for w in b['warnings']))
+    def test_short_leading_section_is_kept_when_not_front_matter(self):
+        anthology(self.path,[('Prologue','<p>It began at dusk.</p>'),('Chapter One','<p>'+' '.join(['go']*40)+'</p>')])
+        self.assertEqual(len(read_book(self.path)['chapters']),2)
     def test_empty_book(self):
         fixture(self.path,source='<img src="scan.png"/>');
         with self.assertRaises(ValueError):read_book(self.path)

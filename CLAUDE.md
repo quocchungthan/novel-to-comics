@@ -1,1 +1,3 @@
 For install-and-make requests, follow `AGENTS.md`: run `install.py --client claude`, load the installed skill, stay in the original book folder, and use `AskUserQuestion` for the pilot/whole-book choice. For creating a comic directly from this checkout, follow `skills/novel-to-comics/SKILL.md`. Foundry is optional, not implicitly authorized.
+
+Maintainer workflow (dev machine only; not part of the installed skill): change the skill, run `python3 -m unittest discover -s tests`, make a small sample comic, have the reviewer tier in `skills/novel-to-comics/docs/roles.md` review both the diff and the sample, rework, then push to `main`. Pushing and credentials never belong in `skills/`; end users only get the producer/reviewer loop.

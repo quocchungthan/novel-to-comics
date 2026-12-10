@@ -157,19 +157,71 @@ def epub(path):
             chapters.append({'title':(heading or outline.get(n) or 'Section '+str(len(chapters)+1)).strip(),'paragraphs':blocks})
     check(chapters,'No readable text in this EPUB. Scans require a separate accessible text edition.');return {'title':title,'chapters':chapters,'warnings':list(dict.fromkeys(warnings))}
 
-def split_unstructured(book):
-    # A pilot of an unchaptered manuscript must not quietly become the entire novel.
-    if len(book['chapters'])!=1:return book
-    c=book['chapters'][0];pars=c['paragraphs'];size=lambda p:max(len(p['text'].split()),len(p['text'])//6)
-    if sum(size(p) for p in pars)<=2400:return book
-    groups=[];group=[];words=0
+_ORNAMENT=re.compile(r'^[\s\u00a0*#~_=\u2022\u2042\u2043\u00b7-]{3,}$')
+_PRAISE=re.compile(r'^(?:praise for|advance praise|reviews? of|what (?:critics|readers) (?:are )?say)\b',re.I)
+_DEDICATION=re.compile(r'^(?:for|to|in (?:loving )?memory of|dedicated to)\s+\S',re.I)
+
+def _words(par):return max(len(par['text'].split()),len(par['text'])//6)
+
+def drop_front_matter(book):
+    # Review blurbs and a dedication before a much longer narrative are not pilot chapters.
+    ch=book['chapters']
+    while len(ch)>1:
+        first=ch[0]['paragraphs'];size=sum(_words(p) for p in first);rest=sum(_words(p) for c in ch[1:] for p in c['paragraphs'])
+        head=first[0]['text'].strip()
+        praise=bool(_PRAISE.match(head)) and size<=400
+        dedication=len(first)<=3 and size<=20 and bool(_DEDICATION.match(head))
+        if not ((praise or dedication) and rest>=max(10*size,1000)):break
+        book['warnings'].append('Excluded '+('review blurbs' if praise else 'dedication')+' before the narrative: '+ch[0]['title']);ch.pop(0)
+    return book
+
+def _scenes(pars):
+    scenes=[[]]
     for par in pars:
-        if group and words+size(par)>1000:groups.append(group);group=[];words=0
-        group.append(par);words+=size(par)
-    if group:groups.append(group)
-    if len(groups)>1:
-        book['chapters']=[{'title':c['title']+' · '+str(i),'paragraphs':v} for i,v in enumerate(groups,1)]
-        book['warnings'].append('No separate chapter files: divided the manuscript into reading sections at existing paragraph breaks, not literary chapters.')
+        if _ORNAMENT.match(par['text']) and re.search(r'[*#~_=\u2022\u2042\u2043\u00b7-]',par['text']):
+            if scenes[-1]:scenes.append([])
+        else:scenes[-1].append(par)
+    return [v for v in scenes if v]
+
+def _pack(scenes,target):
+    # Whole scenes only; a short tail joins the previous section.
+    groups=[];group=[];words=0
+    for sc in scenes:
+        group+=sc;words+=sum(_words(p) for p in sc)
+        if words>=target:groups.append(group);group=[];words=0
+    if group:
+        if groups and words<target//3:groups[-1]+=group
+        else:groups.append(group)
+    return groups
+
+def split_unstructured(book):
+    # A pilot must not quietly become the entire novel: neither an unchaptered manuscript
+    # nor one giant "chapter" (a novella in a single file) counts as a single pilot chapter.
+    book=drop_front_matter(book);chapters=book['chapters']
+    if len(chapters)==1:
+        c=chapters[0];pars=c['paragraphs']
+        if sum(_words(p) for p in pars)<=2400:return book
+        scenes=_scenes(pars);by_scene=len(scenes)>=3  # at least two real ornaments, not one stray rule
+        if by_scene:groups=_pack(scenes,1000)
+        else:
+            groups=[];group=[];words=0
+            for par in pars:
+                if group and words+_words(par)>1000:groups.append(group);group=[];words=0
+                group.append(par);words+=_words(par)
+            if group:groups.append(group)
+        if len(groups)>1:
+            book['chapters']=[{'title':c['title']+' · '+str(i),'paragraphs':v} for i,v in enumerate(groups,1)]
+            book['warnings'].append('No separate chapter files: divided the manuscript into reading sections at '+('its scene breaks (the break ornaments themselves are not lettered)' if by_scene else 'existing paragraph breaks')+', not literary chapters.')
+        return book
+    out=[];split=False
+    for c in chapters:
+        scenes=_scenes(c['paragraphs']) if sum(_words(p) for p in c['paragraphs'])>6000 else []
+        groups=_pack(scenes,2000) if len(scenes)>=3 else []
+        if len(groups)>1:
+            out+=[{'title':c['title']+' · '+str(i),'paragraphs':v} for i,v in enumerate(groups,1)];split=True
+        else:out.append(c)
+    if split:
+        book['chapters']=out;book['warnings'].append('A very long chapter was divided into reading sections at its scene breaks (the break ornaments themselves are not lettered).')
     return book
 
 def read_book(path):
