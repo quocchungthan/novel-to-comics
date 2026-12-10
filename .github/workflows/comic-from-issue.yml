@@ -70,11 +70,12 @@ jobs:
     timeout-minutes: ${{ fromJSON(inputs.timeout_minutes) }}
     env:
       CLAUDE_CODE_USE_FOUNDRY: "1"
-      ANTHROPIC_FOUNDRY_RESOURCE: ${{ vars.FOUNDRY_RESOURCE }}
+      ANTHROPIC_FOUNDRY_BASE_URL: ${{ vars.FOUNDRY_BASE_URL }}   # one Foundry endpoint for every model
       ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.FOUNDRY_API_KEY }}
       ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ vars.MODEL_OPUS }}
       ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ vars.MODEL_SONNET }}
       ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ vars.MODEL_HAIKU }}
+      MODEL_FABLE: ${{ vars.MODEL_FABLE }}   # reserved: the CLI has no documented setting for it yet
       NOVEL_TO_COMICS_BROWSER: /usr/bin/google-chrome
     steps:
       - uses: actions/checkout@v4
