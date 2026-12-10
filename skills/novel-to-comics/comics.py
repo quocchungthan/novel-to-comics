@@ -89,11 +89,16 @@ def suggested_speech(text):
     # attribution. Quoted titles/inner thoughts are not automatically dialogue.
     quotes=re.finditer(r'“[^“”]+”|"[^"\n]+"|«[^«»]+»',text)
     cue=r'(?:said|says|asked|asks|replied|called|whispered|shouted|told|answered|nói|hỏi|đáp)'
+    last=None
     for q in quotes:
         before=text[:q.start()].rstrip();after=text[q.end():].lstrip()
-        if ((not before and not after) or re.search(r'\b'+cue+r'(?:\s+[^.!?;“”"]{1,24})?[:,]?$',before,re.I) or
+        # A quotation right after a dialogue tag that closed the previous quotation
+        # (“A,” I said. “B.”) continues the same conversation.
+        gap=text[last:q.start()] if last is not None else ''
+        follows=last is not None and len(gap)<=48 and (not gap.strip() or re.search(r'\b'+cue+r'\b',gap,re.I))
+        if ((not before and not after) or follows or re.search(r'\b'+cue+r'(?:\s+[^.!?;“”"]{1,24})?[:,]?$',before,re.I) or
                 re.match(r'(?:[\w’\'-]+\s+){0,3}'+cue+r'\b',after,re.I)):
-            yield q.span()
+            last=q.end();yield q.span()
 
 
 def prose_cut(text,left,limit=380):
@@ -141,7 +146,9 @@ def compile_board(ci, chapter, board):
                 runs.append({'p':n,'start':a,'end':b,'text':t[a:b],'kind':'speech' if any(x<=a<b<=y for x,y in spans[n]) else 'narration','italics':[[max(x,a)-a,min(y,b)-a] for x,y in para.get('italics',[]) if x<b and y>a]})
         layout=panel.get('layout','auto');letter=panel.get('letter','auto')
         need(layout in ('auto','wide','half','broad','narrow') and letter in ('auto','left','right','bottom','below'), 'Unknown layout or lettering placement.')
+        speaker=panel.get('speaker');need(speaker in (None,'left','center','right'),'A speaker is where the speaking character stands in the art: left, center or right.')
         item=dict(id=f'c{ci:03}-p{j:03}',shot=panel['shot'],scene=panel['scene'],alt=panel['alt'],layout=layout,letter=letter,lettering=runs)
+        if speaker:item['speaker']=speaker
         if directed:
             page=panel.get('page');need(type(page) is int and page>0 and page in (last_page,last_page+1),'Set consecutive page numbers on all panels of a directed chapter.');item['page']=last_page=page
         out.append(item);cursor=end

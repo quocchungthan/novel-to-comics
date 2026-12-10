@@ -277,6 +277,8 @@ def _current(home,group,fingerprint):
 
 
 def _browser():
+    override=os.environ.get('NOVEL_TO_COMICS_BROWSER')
+    if override and Path(override).is_file() and os.access(override,os.X_OK):return Path(override)  # explicit local Chrome/Chromium/Edge binary
     if sys.platform=='darwin':
         choices=[Path('/Applications')/f'{app}.app'/'Contents'/'MacOS'/app for app in ('Google Chrome','Chromium','Microsoft Edge')]
     elif os.name=='nt':
