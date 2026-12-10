@@ -46,7 +46,7 @@ jobs:
           set -eu
           [[ "$N" =~ ^[0-9]+$ ]] || { echo "::error::Issue number must be digits"; exit 1; }
           body=$(gh issue view "$N" --repo "$GITHUB_REPOSITORY" --json body -q .body)
-          url=$(grep -Eio 'https://github\.com/user-attachments/(files|assets)/[^ )"]+\.(epub|txt|md|docx|odt|fb2|html?)' <<<"$body" | head -1 || true)
+          url=$(grep -Eio 'https://github\.com/user-attachments/(files|assets)/[^ )"]+\.(zip|epub|txt|md|docx|odt|fb2|html?)' <<<"$body" | head -1 || true)
           if [ -z "$url" ]; then
             echo "No book file found in issue #$N: nothing to do."
             echo "found=false" >> "$GITHUB_OUTPUT"
@@ -54,6 +54,19 @@ jobs:
           fi
           mkdir book
           curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o "book/$(basename "$url")" "$url"
+          # GitHub issues refuse .epub uploads, so a .zip holding the book is accepted too.
+          if [[ "$url" == *.zip ]]; then
+            mkdir unpacked
+            unzip -q -o book/*.zip -d unpacked
+            rm -f book/*.zip
+            pick=$(find unpacked -type f \( -iname '*.epub' -o -iname '*.docx' -o -iname '*.odt' -o -iname '*.fb2' -o -iname '*.md' -o -iname '*.txt' -o -iname '*.html' -o -iname '*.htm' \) | head -1)
+            if [ -z "$pick" ]; then
+              echo "The zip in issue #$N has no supported book file: nothing to do."
+              echo "found=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            cp "$pick" book/
+          fi
           echo "found=true" >> "$GITHUB_OUTPUT"
       - if: steps.f.outputs.found == 'true'
         uses: actions/upload-artifact@v4
