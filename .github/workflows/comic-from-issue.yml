@@ -121,6 +121,21 @@ jobs:
           MODEL_SONNET: ${{ secrets.MODEL_SONNET }}
           MODEL_HAIKU: ${{ secrets.MODEL_HAIKU }}
         run: |
+          set -euo pipefail
+          # Fail early, naming only the missing secrets (an unset secret expands to "", and LiteLLM
+          # would then silently fall back to api.openai.com and reject the Foundry key with a 401).
+          missing=""
+          for n in FOUNDRY_API_KEY FOUNDRY_OPENAI_BASE_URL MODEL_OPUS MODEL_SONNET MODEL_HAIKU; do
+            [ -n "${!n:-}" ] || missing="$missing $n"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets (Settings > Secrets and variables > Actions > Secrets):$missing"
+            exit 1
+          fi
+          case "$FOUNDRY_OPENAI_BASE_URL" in https://*) ;; *) echo "::error::FOUNDRY_OPENAI_BASE_URL must start with https://"; exit 1;; esac
+          for n in FOUNDRY_API_KEY FOUNDRY_OPENAI_BASE_URL MODEL_OPUS MODEL_SONNET MODEL_HAIKU; do
+            echo "::add-mask::${!n}"
+          done
           # Random per-run key: the proxy requires one, and the CLI presents the same value.
           key="sk-$(openssl rand -hex 24)"
           echo "::add-mask::$key"
@@ -141,10 +156,22 @@ jobs:
           nohup "$RUNNER_TEMP/llm/bin/litellm" --config "$RUNNER_TEMP/litellm.yaml" --port 4000 > "$RUNNER_TEMP/litellm.log" 2>&1 &
           for i in $(seq 1 60); do curl -fs http://127.0.0.1:4000/health/liveliness >/dev/null && exit 0; sleep 2; done
           echo "::error::proxy did not start"; tail -8 "$RUNNER_TEMP/litellm.log" | cut -c1-160; exit 1
-      - name: Smoke test one model call
+      - name: Smoke test every model slot
         run: |
-          curl -fsS http://127.0.0.1:4000/v1/messages -H 'content-type: application/json' -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -H 'anthropic-version: 2023-06-01' \
-            -d '{"model":"haiku-slot","max_tokens":16,"messages":[{"role":"user","content":"Say ok"}]}' | head -c 400; echo
+          set -uo pipefail
+          # Print only the HTTP status, never the response body or proxy log (they can echo the endpoint).
+          fail=0
+          for m in opus-slot sonnet-slot haiku-slot; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 90 http://127.0.0.1:4000/v1/messages \
+              -H 'content-type: application/json' -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -H 'anthropic-version: 2023-06-01' \
+              -d "{\"model\":\"$m\",\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"Say ok\"}]}") || code=000
+            echo "$m -> HTTP $code"
+            [ "$code" = 200 ] || fail=1
+          done
+          if [ "$fail" = 1 ]; then
+            echo "::error::A model slot failed. Check the FOUNDRY_* / MODEL_* secrets (key, https base URL, deployment names)."
+            exit 1
+          fi
       - name: Install skills and Foundry image config
         env:
           FLUX_URL: ${{ secrets.FLUX_URL }}
