@@ -69,6 +69,22 @@ class SourceTests(unittest.TestCase):
     def test_short_leading_section_is_kept_when_not_front_matter(self):
         anthology(self.path,[('Prologue','<p>It began at dusk.</p>'),('Chapter One','<p>'+' '.join(['go']*40)+'</p>')])
         self.assertEqual(len(read_book(self.path)['chapters']),2)
+    def test_prologue_starting_with_for_is_kept(self):
+        anthology(self.path,[('Prologue','<p>For a long time I went to bed early.</p>'),('Chapter One','<p>'+' '.join(['go']*1500)+'</p>')])
+        b=read_book(self.path);self.assertEqual(b['chapters'][0]['paragraphs'][0]['text'],'For a long time I went to bed early.')
+    def test_giant_scenes_and_lone_asterism(self):
+        import press_sources as ps
+        big=lambda n:'<p>'+' '.join(['w%d'%n]*5000)+'</p>'
+        anthology(self.path,[('Tale',big(1)+'<p>\u2042</p>'+big(2)+'<p>\u2042</p>'+big(3))])
+        b=read_book(self.path);self.assertTrue(len(b['chapters'])>=3);self.assertFalse(any('\u2042' in p['text'] for c in b['chapters'] for p in c['paragraphs']))
+        self.assertFalse(ps.LEGACY_SPLIT)
+    def test_legacy_split_keeps_old_workspaces(self):
+        import press_sources as ps
+        anthology(self.path,[('Tale','<p>'+' '.join(['a']*3000)+'</p><p>*</p><p>'+' '.join(['b']*3000)+'</p><p>*</p><p>'+' '.join(['c']*3000)+'</p>')])
+        ps.LEGACY_SPLIT=True
+        try:legacy=read_book(self.path)
+        finally:ps.LEGACY_SPLIT=False
+        self.assertTrue(any('*' == p['text'] for c in legacy['chapters'] for p in c['paragraphs']))
     def test_empty_book(self):
         fixture(self.path,source='<img src="scan.png"/>');
         with self.assertRaises(ValueError):read_book(self.path)

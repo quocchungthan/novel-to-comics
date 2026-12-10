@@ -16,6 +16,7 @@ from collections import defaultdict
 ROOT = Path(__file__).resolve().parent
 # Safe under python -I: only import siblings of THIS installed program, not the input directory.
 sys.path.insert(0, str(ROOT))
+import press_sources
 from press_convert import BOOK_FORMATS, NeedsConversion, import_book, normalized_book
 from press_language import check_reader, check_svg, check_text, declared_languages, source_profile
 from press_render import render
@@ -353,6 +354,9 @@ def reader_zip(entry, names):
 def run(a):
     begin=time.perf_counter();chosen=scope(a);path,refs=discover(a);signature=digest_file(path);need(a.pilot_count>0,'Pilot size must be positive.')
     home=a.workspace.expanduser().resolve()/signature[:16];home.mkdir(parents=True,exist_ok=True)
+    try:cfg0=json.loads((home/'edition.json').read_text(encoding='utf-8')) if (home/'edition.json').is_file() else None
+    except (OSError,ValueError):cfg0=None
+    press_sources.LEGACY_SPLIT=bool(cfg0) and cfg0.get('split_version')!=2  # old workspaces keep their chapter identities
     conv=home/'conversion';intermediate=conv/'converted-book.json';request=conv/'conversion-request.json'
     if intermediate.exists():
         need(request.is_file() and json.loads(request.read_bytes()).get('source_sha256')==signature,'Reviewed conversion lacks its matching source request.')
@@ -371,7 +375,7 @@ def run(a):
     selected=chs[:a.pilot_count] if chosen=='pilot' else chs
     config_path=home/'edition.json';config_new=not config_path.exists();sample=' '.join(p['text'] for c in selected[:1] for p in c['paragraphs'][:18])[:12000]
     if config_new:
-        theme,reason=choose_theme(sample,refs);config={'version':1,'book_sha256':signature,'theme':theme,'palette':{},'art_direction':'Use consistent characters, period, line weight and lighting. Vary shot size and show actions.','style_note':reason}
+        theme,reason=choose_theme(sample,refs);config={'version':1,'book_sha256':signature,'theme':theme,'split_version':2,'palette':{},'art_direction':'Use consistent characters, period, line weight and lighting. Vary shot size and show actions.','style_note':reason}
     else:config=json.loads(config_path.read_text(encoding='utf-8'));need(config.get('book_sha256')==signature and config.get('version')==1,'Edition fingerprint or version mismatch.')
     guard_ordinals(home,config,chs)  # Before writing even last-run.json or source.json.
     hints=declared_languages(path) if origin['method'].startswith('native ') and not intermediate.exists() else []

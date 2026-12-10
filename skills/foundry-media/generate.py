@@ -96,6 +96,8 @@ def main(argv=None):
     parser.add_argument('--timeout', type=int, default=290, help='Seconds to wait; the service gateway itself gives up near 300')
     parser.add_argument('--approved', action='store_true', help='Confirm the required prior user approval')
     args = parser.parse_args(argv)
+    if not 30 <= args.timeout <= 600:
+        parser.error('--timeout must be between 30 and 600 seconds.')
     if not args.approved:
         parser.error('Explicit approval is required before a paid request.')
     try:

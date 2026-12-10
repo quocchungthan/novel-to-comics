@@ -157,7 +157,11 @@ def epub(path):
             chapters.append({'title':(heading or outline.get(n) or 'Section '+str(len(chapters)+1)).strip(),'paragraphs':blocks})
     check(chapters,'No readable text in this EPUB. Scans require a separate accessible text edition.');return {'title':title,'chapters':chapters,'warnings':list(dict.fromkeys(warnings))}
 
-_ORNAMENT=re.compile(r'^[\s\u00a0*#~_=\u2022\u2042\u2043\u00b7-]{3,}$')
+_ORNAMENT=re.compile(r'^[\s\u00a0*#~_=\u2022\u2042\u2043\u00b7-]+$')
+LEGACY_SPLIT=False  # set by the builder for workspaces created before scene-aware splitting
+def _is_break(text):
+    t=''.join(text.split()).replace('\u00a0','')
+    return bool(t) and bool(_ORNAMENT.match(text)) and (len(t)>=3 or any(c in t for c in '*#~\u2022\u2042\u2043'))
 _PRAISE=re.compile(r'^(?:praise for|advance praise|reviews? of|what (?:critics|readers) (?:are )?say)\b',re.I)
 _DEDICATION=re.compile(r'^(?:for|to|in (?:loving )?memory of|dedicated to)\s+\S',re.I)
 
@@ -170,20 +174,31 @@ def drop_front_matter(book):
         first=ch[0]['paragraphs'];size=sum(_words(p) for p in first);rest=sum(_words(p) for c in ch[1:] for p in c['paragraphs'])
         head=first[0]['text'].strip()
         praise=bool(_PRAISE.match(head)) and size<=400
-        dedication=len(first)<=3 and size<=20 and bool(_DEDICATION.match(head))
+        dedication=(len(first)<=3 and size<=10 and len(head.split())<=6 and ',' not in head and bool(_DEDICATION.match(head))
+                    and (re.fullmatch(r'Section \d+|dedication',ch[0]['title'].strip(),re.I) is not None))
         if not ((praise or dedication) and rest>=max(10*size,1000)):break
-        book['warnings'].append('Excluded '+('review blurbs' if praise else 'dedication')+' before the narrative: '+ch[0]['title']);ch.pop(0)
+        book['warnings'].append('Excluded '+('review blurbs' if praise else 'dedication')+' before the narrative ('+repr(head[:40])+'): '+ch[0]['title']);ch.pop(0)
     return book
 
 def _scenes(pars):
     scenes=[[]]
     for par in pars:
-        if _ORNAMENT.match(par['text']) and re.search(r'[*#~_=\u2022\u2042\u2043\u00b7-]',par['text']):
+        if _is_break(par['text']):
             if scenes[-1]:scenes.append([])
         else:scenes[-1].append(par)
     return [v for v in scenes if v]
 
 def _pack(scenes,target):
+    # A single scene far larger than a section is cut at paragraph breaks first.
+    flat=[]
+    for sc in scenes:
+        if sum(_words(p) for p in sc)<=2*target:flat.append(sc);continue
+        piece=[];w=0
+        for par in sc:
+            if piece and w+_words(par)>target:flat.append(piece);piece=[];w=0
+            piece.append(par);w+=_words(par)
+        if piece:flat.append(piece)
+    scenes=flat
     # Whole scenes only; a short tail joins the previous section.
     groups=[];group=[];words=0
     for sc in scenes:
@@ -194,9 +209,25 @@ def _pack(scenes,target):
         else:groups.append(group)
     return groups
 
+def _split_legacy(book):
+    # Behavior before scene-aware splitting; kept so existing workspaces keep their chapter identities.
+    if len(book['chapters'])!=1:return book
+    c=book['chapters'][0];pars=c['paragraphs']
+    if sum(_words(p) for p in pars)<=2400:return book
+    groups=[];group=[];words=0
+    for par in pars:
+        if group and words+_words(par)>1000:groups.append(group);group=[];words=0
+        group.append(par);words+=_words(par)
+    if group:groups.append(group)
+    if len(groups)>1:
+        book['chapters']=[{'title':c['title']+' · '+str(i),'paragraphs':v} for i,v in enumerate(groups,1)]
+        book['warnings'].append('No separate chapter files: divided the manuscript into reading sections at existing paragraph breaks, not literary chapters.')
+    return book
+
 def split_unstructured(book):
     # A pilot must not quietly become the entire novel: neither an unchaptered manuscript
     # nor one giant "chapter" (a novella in a single file) counts as a single pilot chapter.
+    if LEGACY_SPLIT:return _split_legacy(book)
     book=drop_front_matter(book);chapters=book['chapters']
     if len(chapters)==1:
         c=chapters[0];pars=c['paragraphs']

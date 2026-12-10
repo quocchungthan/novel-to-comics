@@ -18,11 +18,11 @@ If the reader already specified the scope, honor it. Otherwise **use the host's 
 
 ## Run a small comics studio, not a questionnaire
 
-Act as editor, art director, penciller/inker, letterer and continuity reader in the **same** assistant. These are passes, not five separate paid model calls. Editor: select narrative and verify conversion. Art director: lock the palette, recurring cast and locations in `studio.json`. Artist: stage what happens, not a picture of a generic setting. Letterer: arrange every original word in the panel sequence. Continuity reader: compare the opening, middle and ending spreads to the same visual model and fix drift, wrong speakers, or crowded balloons before delivery.
+Act as editor, art director, penciller/inker, letterer and continuity reader in the **same** assistant. These are passes in one assistant; only the reviewer and cheap-helper tiers in `docs/roles.md` may run as subagents. Editor: select narrative and verify conversion. Art director: lock the palette, recurring cast and locations in `studio.json`. Artist: stage what happens, not a picture of a generic setting. Letterer: arrange every original word in the panel sequence. Continuity reader: compare the opening, middle and ending spreads to the same visual model and fix drift, wrong speakers, or crowded balloons before delivery.
 
 ## Roles and review
 
-Read `docs/roles.md` once. Default scheme on Claude Code: this session (Sonnet) produces, an Opus subagent reviews each finished batch's sheet and the storyboard and only returns a defect list, and a Haiku subagent handles mechanical chores with no credentials. Other hosts use the same tiers with their own models. Two rework rounds at most; the reader configures nothing and can opt out.
+Read `docs/roles.md` once. Default scheme on Claude Code: the current session produces (Sonnet by default), an Opus subagent reviews each finished batch's sheet and the storyboard and only returns a defect list, and a Haiku subagent handles mechanical chores with no credentials. Other hosts use the same tiers with their own models. Review uses the reader's own plan or usage, at most two rework rounds per batch; the reader configures nothing and can opt out ("no subagents").
 
 ## Do the work in this conversation
 
