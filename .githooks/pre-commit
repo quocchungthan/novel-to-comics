@@ -1,0 +1,4 @@
+#!/bin/sh
+# Block commits that add credentials. Enable once per clone: git config core.hooksPath .githooks
+root=$(git rev-parse --show-toplevel)
+git diff --cached -U0 | python3 "$root/.github/scan_secrets.py" --diff || { echo "commit blocked: possible credential in staged changes" >&2; exit 1; }

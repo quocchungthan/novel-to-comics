@@ -40,8 +40,12 @@
 !/skills/novel-to-comics/examples/Signal at Low Tide.txt
 !/skills/novel-to-comics/examples/demo-plates.svg
 !/.github/
+!/.githooks/
+/.githooks/*
+!/.githooks/pre-commit
 /.github/*
 !/.github/copilot-instructions.md
+!/.github/scan_secrets.py
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/comic-from-issue.yml
@@ -50,6 +54,7 @@
 !/tests/test_core.py
 !/tests/test_sources.py
 !/tests/test_lettering.py
+!/tests/test_secret_scan.py
 !/tests/test_install.py
 !/tests/test_reader.py
 !/tests/test_documents.py
