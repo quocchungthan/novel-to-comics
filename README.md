@@ -14,7 +14,7 @@ Make an illustrated, offline comic without rewriting the book.
 3. Choose **First 3 chapters** or **Whole book**. The assistant handles the storyboard, illustrations, language checks, and visual review.
 4. Open the finished reader. To move it to another device, unzip the supplied comic ZIP and open `comic/index.html`.
 
-If an image tool such as Foundry is available, the assistant prefers it for new artwork and asks before uploading material or spending money. Offline drawing is still supported.
+Foundry is optional: when available and approved, the assistant prefers it for new artwork, but neither Foundry nor an API key is required. If it is unavailable or declined, the assistant can use another suitable tool or draw offline. The assistant asks before uploading material or spending money.
 
 To install the optional FLUX.2 Pro image skill alongside the comic skill, run `python -IB install.py --client copilot --with-foundry-media` (use the appropriate client). It reads an existing endpoint and key locally; installation makes no network calls. See [Foundry media](skills/foundry-media/SKILL.md) for approval, configuration, and usage.
 

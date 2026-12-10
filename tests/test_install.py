@@ -80,5 +80,8 @@ class InstallTests(unittest.TestCase):
         entry.write_text('Local edit.');self.install('copilot',ok=False);self.assertEqual(entry.read_text(),'Local edit.')
 
     def test_custom_claude_config_and_offline_demo(self):
-        cfg=self.base/'custom config';self.env['CLAUDE_CONFIG_DIR']=str(cfg);self.install('claude');res=self.invoke(cfg/'skills/novel-to-comics/comics.py','--demo','--scope','whole');self.assertEqual(res.returncode,0,res.stderr)
+        shutil.rmtree(self.checkout/'skills/foundry-media')
+        cfg=self.base/'custom config';self.env['CLAUDE_CONFIG_DIR']=str(cfg);self.install('claude')
+        self.assertFalse((cfg/'skills/foundry-media').exists())
+        res=self.invoke(cfg/'skills/novel-to-comics/comics.py','--demo','--scope','whole');self.assertEqual(res.returncode,0,res.stderr)
         job=json.loads(next(self.bookdir.rglob('last-run.json')).read_bytes());self.assertEqual(job['status'],'ready');self.assertEqual(job['supplied_illustrations'],5)
